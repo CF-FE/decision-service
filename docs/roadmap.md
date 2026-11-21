@@ -1,6 +1,6 @@
 # 路线图与验收
 
-更新日期：2026-11-09。用户已确认先跑通跨 bank MVP、再从实际使用中迭代；核心目标是提升动态工作流执行效率和模型 token 利用率。本轮 M1 的实现、部署、双端插件与原生工程联调已完成；自然业务接入和长期效果仍待推进。当前任务状态归 [Issue 列表](https://github.com/CF-FE/decision-service/issues) 与 [Project #7](https://github.com/orgs/CF-FE/projects/7)，交付依据见[运行证据](evidence-and-open-questions.md#当前交付边界)；[实施安排](implementation-plan.md)保留初始派工历史。
+更新日期：2026-11-09。用户已确认先跑通跨 bank MVP、再从实际使用中迭代；核心目标是提升动态工作流执行效率和模型 token 利用率。本轮 M1 的实现、部署、双端插件与原生工程联调已完成；自然业务接入和长期效果仍待推进。自 2026-11-21 起，当前任务状态以所属 Multica 项目看板为准，工程问题仍可引用 [GitHub Issues](https://github.com/CF-FE/decision-service/issues)，交付依据见[运行证据](evidence-and-open-questions.md#当前交付边界)；[实施安排](implementation-plan.md)保留初始派工历史。
 
 ## 当前优先级与 Issue 状态
 
