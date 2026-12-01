@@ -99,16 +99,18 @@ class V2Tools:
         if not dynamic and not explicit:
             raise APIError("forbidden_scope")
         directory = self.settings.audit_directory()
-        if dynamic and directory is None:
-            raise APIError("unavailable")
         project_ids = set(explicit)
-        if dynamic:
+        if dynamic and directory is not None:
             project_ids.update(project_id for project_id in directory
                                if self.settings.workspace_audit_granted(caller, project_id, directory=directory))
-        return {"caller_scope": caller.caller_scope,
-                "projects": [{"project_id": project_id, **self.settings.audit_route(project_id, directory),
-                              **({"name": directory[project_id]} if directory and project_id in directory else {})}
-                             for project_id in sorted(project_ids)]}
+        result = {"caller_scope": caller.caller_scope,
+                  "projects": [{"project_id": project_id, **self.settings.audit_route(project_id, directory),
+                                **({"name": directory[project_id]} if directory and project_id in directory else {})}
+                               for project_id in sorted(project_ids)]}
+        if dynamic:
+            result["workspace_directory"] = {"workspace_id": self.settings.workspace_audit.workspace_id,
+                                             "status": "complete" if directory is not None else "unavailable"}
+        return result
 
     def _add(self, name, model, method, positional, grants, description, *, write=False):
         tool = Tool(name=name, description=description, inputSchema=model.model_json_schema(),

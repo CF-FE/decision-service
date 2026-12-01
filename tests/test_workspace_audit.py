@@ -26,6 +26,7 @@ FOREIGN = str(UUID(int=2))
 FUTURE = str(UUID(int=3))
 EXPLICIT = str(UUID(int=4))
 OTHER_WORKSPACE_PROJECT = str(UUID(int=5))
+STATIC_SAME_ACTOR = str(UUID(int=6))
 PERMISSIONS = {"list_v2_registrations", "get_v2_registration", "list_v2_audits", "get_v2_audit",
                "open_v2_audit", "advance_v2_audit", "record_v2_poll", "list_v2_audit_projects"}
 
@@ -102,7 +103,8 @@ def test_authenticated_scope_rotation_preserves_audit_and_reuses_worker(tmp_path
     monkeypatch.setattr(GitHubProvider, "verify_token", verify_token)
     directory_path = tmp_path / "directory.json"
     base = oauth_settings(tmp_path)
-    dot = {"caller_scope": "source", "project_ids": [], "bank_ids": ["a"]}
+    dot = {"caller_scope": "source", "project_ids": [STATIC_SAME_ACTOR], "bank_ids": ["a"],
+           "v2_grants": {STATIC_SAME_ACTOR: ["audit"]}}
     configuration = base.model_dump()
     configuration["github_oauth"]["principals"]["github:other-fixture"] = "source"
     configuration["callers"] = {
@@ -118,7 +120,7 @@ def test_authenticated_scope_rotation_preserves_audit_and_reuses_worker(tmp_path
         judge_credential: {"caller_scope": "reviewer", "project_ids": [PROJECT_ID], "bank_ids": [],
                            "v2_grants": {PROJECT_ID: ["read", "review"]}},
     }
-    configuration["v2_auditors"] = {EXPLICIT: "other"}
+    configuration["v2_auditors"] = {EXPLICIT: "other", STATIC_SAME_ACTOR: "source"}
     root = f"/v2/projects/{PROJECT_ID}"
     kwargs = {"base_url": "https://gateway.test"}
     original = example()
@@ -151,12 +153,20 @@ def test_authenticated_scope_rotation_preserves_audit_and_reuses_worker(tmp_path
         for token in ("cloud-oauth", "local-oauth"):
             tools = rpc(client, "tools/list", auth=auth(token)).json()["result"]["tools"]
             assert PERMISSIONS <= {tool["name"] for tool in tools}
-            project = request(client, "list_v2_audit_projects", token=token)["projects"]
-            assert project == [{"project_id": PROJECT_ID, "caller_scope": "source",
+            assignments = request(client, "list_v2_audit_projects", token=token)
+            assert assignments["workspace_directory"] == {"workspace_id": WORKSPACE, "status": "complete"}
+            assert assignments["projects"] == [
+                {"project_id": STATIC_SAME_ACTOR, "caller_scope": "source", "source": "explicit"},
+                {"project_id": PROJECT_ID, "caller_scope": "source",
                                 "source": "workspace_default", "name": "同名"}]
-        for token in ("other-oauth", "same-scope-program", "new-bot"):
-            assert request(client, "list_v2_audit_projects", token=token) == "forbidden_scope"
+        for token in ("other-oauth", "same-scope-program"):
+            assert request(client, "list_v2_audit_projects", token=token) == {
+                "caller_scope": "source",
+                "projects": [{"project_id": STATIC_SAME_ACTOR, "caller_scope": "source", "source": "explicit"}],
+            }
             assert request(client, "list_v2_registrations", project_id=PROJECT_ID, token=token) == "forbidden_scope"
+        assert request(client, "list_v2_audit_projects", token="new-bot") == "forbidden_scope"
+        assert request(client, "list_v2_registrations", project_id=PROJECT_ID, token="new-bot") == "forbidden_scope"
         for project in (FUTURE, OTHER_WORKSPACE_PROJECT, EXPLICIT, "*"):
             assert request(client, "list_v2_registrations", project_id=project) == "forbidden_scope"
         assert request(client, "evaluate_decision", **workflow(project_id=PROJECT_ID)) == "forbidden_scope"
@@ -190,7 +200,9 @@ def test_authenticated_scope_rotation_preserves_audit_and_reuses_worker(tmp_path
 
         directory(directory_path, {PROJECT_ID: "改名", FUTURE: "改名", EXPLICIT: "旧专属"})
         projects = request(client, "list_v2_audit_projects")["projects"]
-        assert {row["project_id"]: row["name"] for row in projects} == {PROJECT_ID: "改名", FUTURE: "改名"}
+        assert {row["project_id"]: row["name"] for row in projects if "name" in row} == {
+            PROJECT_ID: "改名", FUTURE: "改名",
+        }
         assert request(client, "list_v2_registrations", project_id=FUTURE)["items"] == []
         client.post("/v2/session", headers=origin_header, json={"token": judge_credential}).raise_for_status()
         assert client.get("/v2/projects").json()["projects"] == [
@@ -244,23 +256,31 @@ def test_authenticated_scope_rotation_preserves_audit_and_reuses_worker(tmp_path
         assert not request(client, "list_v2_audit_projects", token="new-bot")["projects"]
         assert request(client, "list_v2_audits", project_id=PROJECT_ID, token="new-bot") == "forbidden_scope"
         assert client.get(original_audit_path).json()["assigned_to"] == "bot"
-        directory(directory_path, {PROJECT_ID: "其他租户"}, workspace=FOREIGN)
-        assert request(client, "list_v2_audit_projects") == "unavailable"
-        directory(directory_path, {FUTURE: "过期项目"}, age=3600)
-        assert request(client, "list_v2_audit_projects") == "unavailable"
+        for snapshot in ({"workspace": FOREIGN}, {"age": 3600}):
+            directory(directory_path, {FUTURE: "不可授权的项目"}, **snapshot)
+            assert request(client, "list_v2_audit_projects") == {
+                "caller_scope": "source",
+                "workspace_directory": {"workspace_id": WORKSPACE, "status": "unavailable"},
+                "projects": [{"project_id": STATIC_SAME_ACTOR, "caller_scope": "source", "source": "explicit"}],
+            }
+            assert request(client, "list_v2_registrations", project_id=STATIC_SAME_ACTOR)["items"] == []
+            assert request(client, "list_v2_registrations", project_id=FUTURE) == "forbidden_scope"
+            assert request(client, "list_v2_audit_projects", token="new-bot")["projects"] == []
         assert request(client, "list_v2_audits", project_id=EXPLICIT, token="old-auditor")["items"] == []
 
 
 def test_dynamic_worker_discovers_and_rescans_newly_authorized_projects(tmp_path, monkeypatch):
     projects = [PROJECT_ID]
     scans = []
+    directory_status = "complete"
 
     @asynccontextmanager
     async def connect(*_):
         async def call(tool, args):
             assert (tool, args) == ("list_v2_audit_projects", {})
-            return {"caller_scope": "dot", "projects": [{"project_id": project, "caller_scope": "dot"}
-                                                       for project in projects]}
+            return {"caller_scope": "dot", "workspace_directory": {
+                "workspace_id": WORKSPACE, "status": directory_status,
+            }, "projects": [{"project_id": project, "caller_scope": "dot"} for project in projects]}
 
         yield call
 
@@ -276,7 +296,14 @@ def test_dynamic_worker_discovers_and_rescans_newly_authorized_projects(tmp_path
     args = SimpleNamespace(decision_url="https://decision.test", multica_url="https://multica.test",
                            multica_member_id="test-member", project_id=None, timeout=30, run_id="sweep", limit=1)
     state = PollState(tmp_path / "worker.sqlite", "dot")
-    assert asyncio.run(dot_poll.run(args, state)) == {"projects": [PROJECT_ID]}
+    assert asyncio.run(dot_poll.run(args, state)) == {
+        "projects": [PROJECT_ID], "workspace_directory": {"workspace_id": WORKSPACE, "status": "complete"},
+    }
     projects[:] = [FUTURE]
-    assert asyncio.run(dot_poll.run(args, state)) == {"projects": [FUTURE]}
-    assert scans == [PROJECT_ID, FUTURE]
+    assert asyncio.run(dot_poll.run(args, state))["projects"] == [FUTURE]
+    projects[:] = [STATIC_SAME_ACTOR]
+    directory_status = "unavailable"
+    assert asyncio.run(dot_poll.run(args, state)) == {
+        "projects": [STATIC_SAME_ACTOR], "workspace_directory": {"workspace_id": WORKSPACE, "status": "unavailable"},
+    }
+    assert scans == [PROJECT_ID, FUTURE, STATIC_SAME_ACTOR]

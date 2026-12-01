@@ -671,11 +671,15 @@ async def run(args, state):
         multica = await connect(args.multica_url, multica_token) if decision is not None else None
         output = []
         project_ids = args.project_id
+        directory = None
         if not project_ids:
             assignments = await (decision or decision_unavailable)("list_v2_audit_projects", {})
             if assignments["caller_scope"] != state.caller_scope:
                 raise PollError("audit_scope_mismatch")
             projects = assignments["projects"]
+            directory = assignments.get("workspace_directory")
+            if directory is not None and directory["status"] not in {"complete", "unavailable"}:
+                raise PollError("invalid_mcp_response")
             if any(project["caller_scope"] != state.caller_scope for project in projects):
                 raise PollError("audit_scope_mismatch")
             project_ids = [project["project_id"] for project in projects]
@@ -683,7 +687,7 @@ async def run(args, state):
             output.append(await scan_project(decision or decision_unavailable, multica, state, project_id,
                                              args.run_id, args.limit,
                                              native_sender={"kind": "member", "id": args.multica_member_id}))
-    return {"projects": output}
+    return {"projects": output, **({"workspace_directory": directory} if directory is not None else {})}
 
 
 def main(argv=None):
@@ -713,6 +717,8 @@ def main(argv=None):
                 raise PollError("poll_already_running") from None
             result = asyncio.run(run(args, PollState(args.state, args.caller_scope)))
         print(canonical(result))
+        if (result.get("workspace_directory") or {}).get("status") == "unavailable":
+            return 1
     except (PollError, OSError, ValueError, KeyError, TypeError, RuntimeError, ExceptionGroup, sqlite3.Error) as error:
         print(canonical({"status": "interrupted",
                          "reason": error.code if isinstance(error, PollError) else "poll_connection_or_state_failed"}),
