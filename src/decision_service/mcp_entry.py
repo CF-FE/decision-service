@@ -69,7 +69,10 @@ class DecisionMCPEndpoint:
         async def list_tools(ctx, params):
             caller = None if ctx.request is None else getattr(ctx.request.state, "decision_caller", None)
             available = v2.tools_for(caller) if v2 is not None and caller is not None else []
-            return ListToolsResult(tools=[*tools, *available])
+            legacy = tools if caller is not None and caller.v1_enabled else []
+            return ListToolsResult(tools=[*legacy, *available])
+
+        v1_tool_names = {tool.name for tool in tools}
 
         async def call_tool(ctx, params):
             args = params.arguments or {}
@@ -77,6 +80,8 @@ class DecisionMCPEndpoint:
                 caller = None if ctx.request is None else getattr(ctx.request.state, "decision_caller", None)
                 if caller is None:
                     raise APIError("unauthenticated")
+                if params.name in v1_tool_names and not caller.v1_enabled:
+                    raise APIError("forbidden_scope")
                 if params.name == "evaluate_decision":
                     result = await run_in_threadpool(evaluate, Evaluate.model_validate(args), caller)
                 elif params.name == "get_decision":

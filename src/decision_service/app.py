@@ -100,6 +100,8 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
         caller = caller_for_bearer(authorization)
         if caller is None:
             raise APIError("unauthenticated")
+        if not caller.v1_enabled:
+            raise APIError("forbidden_scope")
         return caller
 
     def can_read(row, caller):

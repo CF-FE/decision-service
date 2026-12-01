@@ -17,6 +17,7 @@ class Caller(BaseModel):
     caller_scope: Name
     project_ids: list[Name]
     bank_ids: list[Name]
+    v1_enabled: bool = True
     v2_grants: dict[Name, list[V2Permission]] = Field(default_factory=dict)
     _oauth_principal: str | None = PrivateAttr(default=None)
 
@@ -126,9 +127,12 @@ class Settings(BaseModel):
             if (self.github_oauth is None
                     or self.github_oauth.principals.get(policy.oauth_principal) != policy.default_scope):
                 raise ValueError("workspace audit default requires the enrolled OAuth identity")
-            if (set(policy.overrides.values()) - (program_scopes - {policy.default_scope})
+            override_scopes = set(policy.overrides.values())
+            if (override_scopes - (program_scopes - {policy.default_scope})
+                    or any(caller.v1_enabled for caller in self.callers.values()
+                           if caller.caller_scope in override_scopes)
                     or policy.overrides.keys() & self.v2_auditors.keys()):
-                raise ValueError("workspace overrides require independent identities and unambiguous projects")
+                raise ValueError("workspace overrides require independent v2-only identities and unambiguous projects")
         return self
 
     def audit_directory(self):
@@ -168,7 +172,7 @@ class Settings(BaseModel):
                     and route["source"] == ("workspace_default" if is_default else "workspace_override"))
 
     def outcome_caller(self, bank_id, source):
-        matches = [caller for caller in self.callers.values() if caller.caller_scope == source.caller_scope
+        matches = [caller for caller in self.callers.values() if caller.v1_enabled and caller.caller_scope == source.caller_scope
                    and source.project_id in caller.project_ids and bank_id in caller.bank_ids]
         if not matches or any(set(c.bank_ids) != set(matches[0].bank_ids) for c in matches):
             raise ValueError("Outcome source requires an unambiguous existing caller and bank grant")

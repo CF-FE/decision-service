@@ -115,7 +115,7 @@ def test_authenticated_scope_rotation_preserves_audit_and_reuses_worker(tmp_path
     configuration["github_oauth"]["principals"]["github:other-fixture"] = "source"
     configuration["callers"] = {
         "same-scope-program": dot,
-        "new-bot": {"caller_scope": "bot", "project_ids": [], "bank_ids": []},
+        "new-bot": {"caller_scope": "bot", "project_ids": [], "bank_ids": [], "v1_enabled": False},
         "producer": {"caller_scope": "producer", "project_ids": [PROJECT_ID], "bank_ids": [],
                      "v2_grants": {PROJECT_ID: ["register"]}},
         "old-auditor": {"caller_scope": "other", "project_ids": [EXPLICIT], "bank_ids": [],
@@ -216,6 +216,9 @@ def test_authenticated_scope_rotation_preserves_audit_and_reuses_worker(tmp_path
         ]
 
     configuration["workspace_audit"]["overrides"] = {PROJECT_ID: "bot"}
+    invalid = {**configuration["callers"], "new-bot": {**configuration["callers"]["new-bot"], "v1_enabled": True}}
+    with pytest.raises(ValueError, match="independent v2-only identities"):
+        Settings.model_validate({**configuration, "callers": invalid})
     with TestClient(create_app(Settings.model_validate(configuration)), **kwargs) as client:
         assert request(client, "list_v2_registrations", project_id=PROJECT_ID) == "forbidden_scope"
         assert claim(client, queued[0]) == "forbidden_scope"
@@ -223,6 +226,11 @@ def test_authenticated_scope_rotation_preserves_audit_and_reuses_worker(tmp_path
         assert routes == [{"project_id": PROJECT_ID, "caller_scope": "bot",
                            "source": "workspace_override", "name": "改名"}]
         assert request(client, "list_v2_registrations", project_id=FUTURE, token="new-bot") == "forbidden_scope"
+        tools = rpc(client, "tools/list", auth=auth("new-bot")).json()["result"]["tools"]
+        assert {tool["name"] for tool in tools} == PERMISSIONS
+        assert request(client, "evaluate_decision", **workflow(project_id=None), token="new-bot") == "forbidden_scope"
+        assert client.post("/v1/decisions/evaluate", headers=auth("new-bot"),
+                           json=workflow(project_id=None)).status_code == 403
         assert request(client, "list_v2_audits", project_id=PROJECT_ID, token="new-bot",
                        assigned_to_me=True, pending_only=True)["items"] == []
         client.post("/v2/session", headers=origin_header, json={"token": judge_credential}).raise_for_status()
