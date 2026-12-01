@@ -22,6 +22,8 @@
 - [阶段路线图与验收](docs/roadmap.md)
 - [ADR-001：独立公共服务与接入层](docs/decisions/001-shared-decision-service.md)
 - [ADR-002：首版交付物与 SQLite 存储](docs/decisions/002-mvp-deliverables-and-sqlite.md)
+- v2 项目规则、登记、异步审计与试点验收。 [本地实现与验证](docs/v2/local-verification.md) · [实施方案与配套入口](docs/v2/project-decision-rules.md) · [ADR-003 草案](docs/decisions/003-project-decision-audit-loop.md)
+- [凡人六笔演练及生产回执验收](docs/v2/fanren-exercise-acceptance-20261201.md)
 - [来源、事实与待验证事项](docs/evidence-and-open-questions.md)
 
 ## 定位
