@@ -197,6 +197,8 @@ def verify(browser, expect, root, screenshots=None):
         expect(batch_button).to_have_text("批量认可（3 条）")
         if screenshots:
             page.screenshot(path=screenshots / "batch-selection.png")
+        page.locator('#rows [data-record="historical"]').click()
+        expect(detail.locator("#my-registration-review")).to_have_attribute("data-revision", "1")
         put("historical", revision=2)
         put("case-new")
         batch_calls = []
@@ -220,6 +222,7 @@ def verify(browser, expect, root, screenshots=None):
         batch_button.click()
         expect(page.locator("#batch-result summary")).to_contain_text("此前已认可 2 条")
         expect(page.locator("#batch-result summary")).to_contain_text("修订已变 1 条")
+        expect(detail.locator("#my-registration-review")).to_have_attribute("data-revision", "2")
         expect(batch_button).to_be_hidden()
         expect(checkbox("case-01")).not_to_be_checked()
         assert batch_calls[0] == batch_calls[1]

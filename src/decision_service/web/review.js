@@ -407,15 +407,16 @@ async function approveBatch() {
     state.batchSelected.clear();
     state.batchOperation = null;
     const detail = $("my-registration-review");
-    const opened = items.find((item) => detail?.dataset.registration === item.registration_id
-      && Number(detail.dataset.revision) === item.revision && Object.hasOwn(item, "review_opinion"));
+    const opened = items.find((item) => item.registration_id === state.selected);
     reflectReviewResults(items);
-    if (opened) refreshOwnReview(opened, project, false);
-    else if (!detail && state.selected && items.some((item) => item.registration_id === state.selected)) {
+    if (opened) {
       const [id, revision] = JSON.parse(state.detailKey || "[]");
-      if (id) {
+      if (id && (!detail || (opened.status === "changed" && revision == null))) {
         state.detailKey = null;
         loadDetail(id, revision ?? undefined);
+      } else if (detail?.dataset.registration === opened.registration_id
+          && Number(detail.dataset.revision) === opened.revision && Object.hasOwn(opened, "review_opinion")) {
+        refreshOwnReview(opened, project, false);
       }
     }
     if (document.activeElement === document.body) $("batch-result").querySelector("summary").focus();
@@ -537,7 +538,13 @@ function renderRows() {
     right.append(badges,
       element("small", audit ? `审计修订 ${item.revision}` : displayDate(item.registered_at)));
     control.append(left, right);
-    control.addEventListener("click", () => loadDetail(id, undefined, true));
+    control.addEventListener("click", () => {
+      const detail = $("my-registration-review");
+      if (!audit && detail?.dataset.registration === id && Number(detail.dataset.revision) !== item.revision) {
+        state.detailKey = null;
+      }
+      loadDetail(id, undefined, true);
+    });
     if (!audit && canReview()) {
       row.className = "selectable-record";
       const checkbox = element("input");
