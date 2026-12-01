@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import sqlite3
 from tempfile import TemporaryDirectory
 import subprocess
 import sys
@@ -35,7 +36,7 @@ def login(page, expect, base, token):
     assert reply.value.status == 200
 
 
-def verify(browser, expect, root):
+def verify(browser, expect, root, screenshots=None):
     names = root / "v2-project-names.json"
     names.write_text(json.dumps({PROJECT: "同名项目", "project-q": "同名项目", "hidden": "不可见"}), encoding="utf-8")
     app = create_app(Settings(
@@ -56,10 +57,14 @@ def verify(browser, expect, root):
         page_errors = []
         page.on("pageerror", lambda error: page_errors.append(str(error)))
 
-        def put(identifier, *, revision=1, scene="cover.Same_图", kind="exercise"):
+        def put(identifier, *, revision=1, scene="cover.Same_图", kind="exercise", long=False):
             payload = example(registration_id=identifier, revision=revision, origin=None, scene_id=scene,
                               sample_kind=kind, subject_ref={"task_id": identifier, "unit_id": "main",
                                                             "unit_id_source": "adapter"})
+            if long:
+                payload["node"]["evidence_refs"] = [
+                    f"原始证据 {n} " + "装配复核内容" * 25 for n in range(24)
+                ]
             if revision == 2:
                 payload["node"]["recheck_at"] = "2026-12-02T00:00:00Z"
             reply = context.request.post(project + "/registrations", data=payload,
@@ -68,7 +73,7 @@ def verify(browser, expect, root):
             return reply.json()["registration"]
 
         for index in range(33):
-            put(f"case-{index:02}")
+            put(f"case-{index:02}", long=index == 15)
         put("audio", scene="audio.trim")
         put("natural", kind="natural")
         put("historical")
@@ -95,7 +100,8 @@ def verify(browser, expect, root):
         registration_form.get_by_label("场景").fill("cover")
         registration_form.get_by_role("button", name="筛选").click()
         expect(page.locator("#rows [data-record]")).to_have_count(30)
-        expect(page.get_by_role("button", name="批量认可（34 条）", exact=True)).to_be_enabled()
+        expect(page.locator("#select-batch-all")).to_be_enabled()
+        expect(page.locator("#approve-batch")).to_be_hidden()
         page.locator('#rows [data-record="case-00"]').click()
         detail = page.locator("#detail")
         dialog = page.get_by_role("dialog")
@@ -169,9 +175,27 @@ def verify(browser, expect, root):
         registration_tab.click()
         registration_form.get_by_label("场景").fill(" COVER ")
         registration_form.get_by_role("button", name="筛选").click()
-        batch_button = page.get_by_role("button", name="批量认可（34 条）", exact=True)
-        expect(batch_button).to_be_enabled()
+        all_rows = page.locator("#select-batch-all")
+        batch_button = page.locator("#approve-batch")
+        def checkbox(key):
+            return page.get_by_role("checkbox", name=re.compile(rf"^勾选登记 {re.escape(key)} ·"))
+        expect(all_rows).to_be_enabled()
+        expect(batch_button).to_be_hidden()
         expect(page.locator("#rows [data-record]")).to_have_count(30)
+        checkbox("case-01").focus()
+        page.keyboard.press("Space")
+        expect(checkbox("case-01")).to_be_checked()
+        expect(checkbox("case-01")).to_be_focused()
+        expect(batch_button).to_have_text("批量认可（1 条）")
+        assert all_rows.evaluate("checkbox => checkbox.indeterminate")
+        page.locator('#rows [data-record="case-00"]').click()
+        expect(checkbox("case-00")).not_to_be_checked()
+        page.get_by_role("button", name="加载更多").click()
+        checkbox("case-32").check()
+        checkbox("historical").check()
+        expect(batch_button).to_have_text("批量认可（3 条）")
+        if screenshots:
+            page.screenshot(path=screenshots / "batch-selection.png")
         put("historical", revision=2)
         put("case-new")
         batch_calls = []
@@ -181,32 +205,79 @@ def verify(browser, expect, root):
                 return route.continue_()
             batch_calls.append(route.request.post_data_json)
             if len(batch_calls) == 1:
+                assert batch_button.is_disabled() and "正在认可" in batch_button.inner_text()
                 reply = route.fetch()
                 assert reply.ok
                 return route.abort()
             return route.continue_()
 
-        page.route(re.compile(r"/batch-approvals(?:\?.*)?$"), lose_batch_reply)
+        intercept = re.compile(r"/batch-approvals(?:\?.*)?$")
+        page.route(intercept, lose_batch_reply)
         batch_button.evaluate("button => {button.click();button.click();}")
-        expect(page.locator("#batch-status")).to_contain_text("无法连接服务")
+        expect(page.locator("#batch-status")).to_contain_text("未能确认保存结果")
         assert len(batch_calls) == 1
         batch_button.click()
-        expect(page.locator("#batch-result summary")).to_contain_text("此前已认可 33 条")
+        expect(page.locator("#batch-result summary")).to_contain_text("此前已认可 2 条")
         expect(page.locator("#batch-result summary")).to_contain_text("修订已变 1 条")
+        expect(batch_button).to_be_hidden()
+        expect(checkbox("case-01")).not_to_be_checked()
         assert batch_calls[0] == batch_calls[1]
         assert len(batch_calls[0]["items"]) == 34
+        assert {row["registration_id"] for row in batch_calls[0]["selected"]} == {"case-01", "case-32", "historical"}
+        page.unroute(intercept)
+        with sqlite3.connect(root / "review.sqlite3") as db:
+            assert db.execute("SELECT registration_id FROM v2_audits ORDER BY registration_id").fetchall() == [
+                ("case-00",), ("case-01",), ("case-32",),
+            ]
         assert not audits(registration_id="historical") and not audits(registration_id="case-new")
-        assert len(audits(scene_query="same_图", limit=100)) == 33
         assert len(audits(registration_id="case-32")[0]["opinions"]) == 1
 
         page.reload()
         registration_form.get_by_label("样本").select_option("exercise")
         registration_form.get_by_label("场景").fill("cover")
         registration_form.get_by_role("button", name="筛选").click()
-        page.get_by_role("button", name="批量认可（35 条）", exact=True).click()
-        expect(page.locator("#batch-result summary")).to_contain_text("本次认可 2 条")
+        expect(all_rows).to_be_enabled()
+        expect(page.locator("#rows [data-record]")).to_have_count(30)
+        all_rows.check()
+        expect(batch_button).to_have_text("批量认可（35 条）")
+        checkbox("case-02").uncheck()
+        expect(batch_button).to_have_text("批量认可（34 条）")
+        assert all_rows.evaluate("checkbox => checkbox.indeterminate")
+        page.get_by_role("button", name="加载更多").click()
+        expect(checkbox("historical")).to_be_checked()
+        all_rows.focus()
+        page.keyboard.press("Space")
+        page.keyboard.press("Space")
+        expect(batch_button).to_be_hidden()
+        expect(checkbox("historical")).not_to_be_checked()
+        all_rows.check()
+        batch_button.click()
+        expect(page.locator("#batch-result summary")).to_contain_text("本次认可 32 条")
         assert audits(registration_id="historical")[0]["seen_revision"] == 2
         assert len(audits(registration_id="case-32")[0]["opinions"]) == 1
+
+        expect(batch_button).to_be_hidden()
+        expect(all_rows).not_to_be_checked()
+        for index in range(6):
+            checkbox(f"case-{index:02}").check()
+        batch_button.click()
+        expect(page.locator("#batch-result summary")).to_contain_text("本次认可 0 条 · 此前已认可 6 条")
+        expect(page.locator("#batch-status")).to_contain_text("本次没有新增认可")
+        expect(batch_button).to_be_hidden()
+        if screenshots:
+            page.screenshot(path=screenshots / "batch-already-approved.png")
+        registration_form.get_by_label("场景").fill("audio")
+        expect(batch_button).to_be_hidden()
+        expect(all_rows).to_be_disabled()
+        registration_form.get_by_role("button", name="筛选").click()
+        expect(checkbox("audio")).to_be_enabled()
+        checkbox("audio").check()
+        expect(batch_button).to_have_text("批量认可（1 条）")
+        page.locator("#project").select_option("project-q")
+        expect(page.locator("#batch-panel")).to_be_hidden()
+        page.locator("#project").select_option(PROJECT)
+        expect(checkbox("audio")).not_to_be_checked()
+        expect(batch_button).to_be_hidden()
         audit_tab.click()
         audit_form.get_by_label("场景").fill(" % ")
         audit_form.get_by_role("button", name="筛选").click()
@@ -216,6 +287,73 @@ def verify(browser, expect, root):
         expect(page.locator("#rows [data-record]")).to_have_count(30)
         page.get_by_role("button", name="加载更多").click()
         expect(page.locator("#rows [data-record]")).to_have_count(35)
+        registration_tab.click()
+        registration_form.get_by_label("场景").fill("cover")
+        registration_form.get_by_role("button", name="筛选").click()
+        expect(page.locator("#rows [data-record]")).to_have_count(30)
+        page.evaluate("""() => {
+          const rows = document.getElementById("rows");
+          const item = rows.querySelector('[data-record="case-13"]');
+          rows.scrollTop = item.getBoundingClientRect().top - rows.getBoundingClientRect().top;
+          window.scrollTo(0, document.querySelector(".workbench").offsetTop - 32);
+        }""")
+        long_row = page.locator('[data-record="case-15"]')
+        short_row = page.locator('[data-record="case-14"]')
+        detail = page.locator("#detail")
+
+        def positions():
+            return page.evaluate("""() => [
+                window.scrollY, document.getElementById("rows").scrollTop,
+                document.querySelector('[data-record="case-15"]').getBoundingClientRect().top,
+                document.querySelector(".dossier").getBoundingClientRect().height,
+            ]""")
+
+        before = positions()
+        expect(long_row).to_be_in_viewport()
+        expect(short_row).to_be_in_viewport()
+        assert page.locator(".dossier").evaluate("panel => getComputedStyle(panel).position") == "sticky"
+        long_row.click()
+        expect(detail.locator(".detail-title")).to_contain_text("case-15")
+        assert positions() == before
+        assert detail.evaluate("""box => {
+            box.focus({preventScroll: true});
+            box.scrollTop = box.scrollHeight;
+            return box.scrollTop > 0 && Math.abs(box.scrollTop + box.clientHeight - box.scrollHeight) <= 1;
+        }""")
+        assert positions() == before
+        if screenshots:
+            page.screenshot(path=screenshots / "detail-desktop.png")
+        for row, record_id in ((short_row, "case-14"), (long_row, "case-15"), (short_row, "case-14")):
+            row.click()
+            expect(detail.locator(".detail-title")).to_contain_text(record_id)
+            assert detail.evaluate("box => box.scrollTop") == 0 and positions() == before
+
+        delayed = []
+        stale_url = re.compile(r"/registrations/case-15$")
+        page.route(stale_url, lambda route: delayed.append(route))
+        long_row.evaluate("row => {row.click();row.click();}")
+        expect(detail).to_have_attribute("aria-busy", "true")
+        short_row.click()
+        expect(detail.locator(".detail-title")).to_contain_text("case-14")
+        assert len(delayed) == 1
+        with page.expect_response(stale_url):
+            delayed[0].fulfill(response=delayed[0].fetch())
+        page.wait_for_timeout(100)
+        expect(detail.locator(".detail-title")).to_contain_text("case-14")
+        assert positions() == before
+        page.unroute(stale_url)
+
+        page.set_viewport_size({"width": 390, "height": 844})
+        long_row.click()
+        expect(detail.locator(".detail-title")).to_contain_text("case-15")
+        expect(page.locator("#dossier-title")).to_be_focused()
+        assert detail.evaluate("box => getComputedStyle(box).overflowY") == "visible"
+        assert detail.evaluate("box => box.scrollTop") == 0
+        if screenshots:
+            page.screenshot(path=screenshots / "detail-mobile.png")
+        page.get_by_role("button", name="返回列表").click()
+        expect(long_row).to_be_focused()
+        expect(long_row).to_be_in_viewport()
         assert not page_errors, page_errors
 
     with https_server(app, cert, key) as base, browser.new_context(ignore_https_errors=True) as context:
@@ -230,6 +368,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--playwright-site", type=Path)
     parser.add_argument("--executable-path", type=Path)
+    parser.add_argument("--screenshots", type=Path)
     args = parser.parse_args()
     if args.playwright_site:
         sys.path.append(str(args.playwright_site))
@@ -237,9 +376,10 @@ def main():
 
     with TemporaryDirectory(prefix="decision-v2-review-controls-") as folder, sync_playwright() as playwright:
         with playwright.chromium.launch(executable_path=args.executable_path) as browser:
-            verify(browser, expect, Path(folder))
+            verify(browser, expect, Path(folder), args.screenshots)
     print(json.dumps({"browser": "chromium", "scoped_project_names": True, "ordinary_opinion_retry": True,
-                      "scene_query_and_pagination": True, "batch_opinion_retry": True}))
+                      "scene_query_and_pagination": True, "batch_opinion_retry": True,
+                      "selection_and_sticky_detail": True}))
 
 
 if __name__ == "__main__":

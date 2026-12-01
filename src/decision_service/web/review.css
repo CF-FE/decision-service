@@ -67,7 +67,11 @@ a:hover { color: var(--green-strong); }
 #row-count { font-size: 13px; color: var(--quiet-ink); white-space: nowrap; }
 .filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 12px; padding: 16px; border-bottom: 1px solid var(--line); }
 .batch-panel { padding: 12px 16px; border-bottom: 1px solid var(--line); }
-.batch-panel .notice, #batch-result details { margin: 10px 0 0; }
+.batch-actions, .batch-check { display: flex; align-items: center; gap: 8px; }
+.batch-actions { flex-wrap: wrap; justify-content: space-between; }
+.batch-check { width: fit-content; min-height: 36px; cursor: pointer; }
+.batch-check input { width: 18px; height: 18px; min-height: 0; margin: 0; padding: 0; accent-color: var(--green); }
+.batch-panel .notice, #batch-result details { margin: 8px 0 0; }
 #batch-result li { overflow-wrap: anywhere; margin-top: 6px; }
 #audit-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
 label { display: grid; gap: 4px; font-size: 13px; font-weight: 620; color: var(--secondary-ink); }
@@ -86,6 +90,9 @@ button { -webkit-tap-highlight-color: transparent; }
 .records { list-style: none; margin: 0; padding: 0; }
 #rows { max-height: min(58vh, 700px); overflow-y: auto; }
 .records li + li { border-top: 1px solid var(--line); }
+.records .selectable-record { display: grid; grid-template-columns: 44px minmax(0, 1fr); }
+.record-select { width: 44px; min-height: 44px; justify-content: center; align-self: stretch; }
+.record-select + .record { padding-left: 0; }
 .record { width: 100%; min-height: 64px; color: var(--ink); padding: 12px 16px; border: 0; background: var(--sheet); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; text-align: left; cursor: pointer; }
 .record:hover { background: var(--wash); }
 .record[aria-current="true"] { background: var(--green-wash); box-shadow: inset 3px 0 var(--green); }
@@ -100,8 +107,9 @@ button { -webkit-tap-highlight-color: transparent; }
 .chip.wait { color: var(--warning-ink); background: var(--warning-paper); }
 .chip.alert { color: var(--error-ink); background: var(--error-paper); }
 
-.dossier { scroll-margin-top: 16px; }
+.dossier { scroll-margin-top: 16px; overflow-anchor: none; }
 .detail { padding: 20px 16px; }
+#return-to-records { display: none; }
 .detail-title { display: grid; gap: 4px; margin-bottom: 16px; }
 .detail-title h3 { font-size: 22px; overflow-wrap: anywhere; }
 .detail-label { color: var(--green); font-size: 13px; font-weight: 680; }
@@ -145,8 +153,23 @@ dialog::backdrop { background: rgb(25 38 32 / 38%); }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 8px; }
 .dialog-head h2 { font-size: 20px; }
 
+@media (min-width: 851px) {
+  .dossier {
+    position: sticky;
+    top: 16px;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - 32px);
+    max-height: calc(100dvh - 32px);
+  }
+  .dossier .panel-head { flex: none; }
+  .dossier .detail { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; }
+}
 @media (max-width: 850px) {
   .workbench { grid-template-columns: 1fr; }
+  .dossier .panel-head { position: sticky; top: 0; z-index: 1; background: var(--sheet); border-radius: var(--radius) var(--radius) 0 0; }
+  #return-to-records { display: inline-flex; }
 }
 @media (max-width: 520px) {
   .controls { gap: 8px; }

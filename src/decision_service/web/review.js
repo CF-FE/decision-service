@@ -3,9 +3,9 @@
 const $ = (id) => document.getElementById(id);
 const state = {
   callerScope: null, project: null, view: "registrations", filters: {}, items: [], cursor: null,
-  selected: null, listVersion: 0, detailVersion: 0, metricsVersion: 0,
+  selected: null, listVersion: 0, detailVersion: 0, detailKey: null, metricsVersion: 0,
   pollsVersion: 0, groups: [], editor: null,
-  batch: null, batchVersion: 0, batchPending: false,
+  batch: null, batchVersion: 0, batchPending: false, batchSelected: new Set(),
 };
 const textFor = {
   natural: "自然登记", exercise: "演练", needs_evidence: "待补证", blocked: "硬规则阻止",
@@ -59,6 +59,7 @@ function notice(node, message, kind = "") {
 
 async function api(path, options = {}) {
   const init = {method: options.method || "GET", credentials: "same-origin", cache: "no-store"};
+  if (options.signal) init.signal = options.signal;
   if (options.body !== undefined) {
     init.headers = {"Content-Type": "application/json"};
     init.body = JSON.stringify(options.body);
@@ -97,6 +98,7 @@ function showLogin(message = "") {
   state.project = null;
   state.listVersion += 1;
   state.detailVersion += 1;
+  state.detailKey = null;
   state.metricsVersion += 1;
   state.pollsVersion += 1;
   state.items = [];
@@ -105,6 +107,7 @@ function showLogin(message = "") {
   state.editor = null;
   state.batch = null;
   state.batchVersion += 1;
+  state.batchSelected.clear();
   $("batch-result").replaceChildren();
   if ($("editor").open) $("editor").close();
   for (const id of ["rows", "detail", "project", "metric-grid", "metric-group", "editor-fields"]) {
@@ -139,7 +142,6 @@ async function loadProjects() {
     notice($("global-status"), "");
     const change = () => {
       state.project = projects.find(({project_id}) => project_id === $("project").value);
-      $("batch-result").replaceChildren();
       loadView();
     };
     $("project").onchange = change;
@@ -281,7 +283,9 @@ function filtersFrom(id) {
 
 function loadView() {
   state.selected = null;
+  state.detailKey = null;
   state.detailVersion += 1;
+  $("return-to-records").hidden = true;
   $("detail").setAttribute("aria-busy", "false");
   $("detail").replaceChildren(empty(state.view === "registrations" ? "选择一笔登记查看详情。" : "选择一项审计，查看原意见和处置。"));
   $("registration-filters").hidden = state.view !== "registrations";
@@ -300,29 +304,59 @@ function loadView() {
 
 const registrationFilters = ["scene_query", "sample_kind", "feedback_missing"];
 
-function batchButton() {
-  const count = state.batch?.items.length || 0;
-  $("approve-batch").textContent = `批量认可（${count} 条）`;
-  $("approve-batch").disabled = state.batchPending || !count;
+function updateBatchControls() {
+  const total = state.batch?.items.length || 0;
+  const count = state.batchSelected.size;
+  const all = $("select-batch-all");
+  const approve = $("approve-batch");
+  all.checked = count > 0 && count === total;
+  all.indeterminate = count > 0 && count < total;
+  all.disabled = state.batchPending || !total;
+  $("batch-total").textContent = state.batch ? `（${total} 条）` : "";
+  approve.hidden = !count;
+  approve.textContent = state.batchPending ? "正在认可…" : `批量认可（${count} 条）`;
+  approve.disabled = state.batchPending || !count;
+  for (const checkbox of $("rows").querySelectorAll("[data-batch-record]")) {
+    const id = checkbox.dataset.batchRecord;
+    checkbox.checked = state.batchSelected.has(id);
+    const stale = state.batch?.revisions.get(id) !== Number(checkbox.dataset.revision);
+    checkbox.disabled = state.batchPending || (stale && !checkbox.checked);
+    checkbox.title = state.batch && stale ? "登记修订已变，重新应用筛选可选最新修订。" : "";
+  }
+}
+
+function clearBatchFeedback() {
+  $("batch-result").replaceChildren();
+  notice($("batch-status"), "");
+}
+
+function resetBatch() {
+  state.batchVersion += 1;
+  state.batch = null;
+  state.batchSelected.clear();
+  clearBatchFeedback();
+  updateBatchControls();
 }
 
 async function loadBatchPreview() {
-  const version = ++state.batchVersion;
-  state.batch = null;
+  resetBatch();
+  const version = state.batchVersion;
   $("batch-panel").hidden = state.view !== "registrations" || !canReview();
-  batchButton();
-  notice($("batch-status"), "");
   if ($("batch-panel").hidden) return;
+  notice($("batch-status"), "正在读取可选登记…");
   const query = new URLSearchParams();
   for (const key of registrationFilters) if (state.filters[key]) query.set(key, state.filters[key]);
   try {
     const preview = await api(projectPath(`batch-approvals?${query}`));
     if (version !== state.batchVersion) return;
     if (!Array.isArray(preview.items) || typeof preview.snapshot !== "string") throw new Error(errors.invalid_response);
-    state.batch = preview;
-    batchButton();
+    state.batch = {...preview, revisions: new Map(preview.items.map((item) => [item.registration_id, item.revision]))};
+    notice($("batch-status"), "");
+    updateBatchControls();
   } catch (error) {
-    if (version === state.batchVersion) showError(error, $("batch-status"));
+    if (version !== state.batchVersion) return;
+    showError(error, $("batch-status"));
+    if (error.status !== 401) $("batch-status").append(" ", button("重试", loadBatchPreview));
   }
 }
 
@@ -331,6 +365,7 @@ function renderBatchResult(items) {
   const counts = Object.fromEntries(Object.keys(labels).map((key) => [key, 0]));
   const list = element("ul");
   for (const item of items) {
+    if (!Object.hasOwn(labels, item.status)) throw new Error(errors.invalid_response);
     counts[item.status] += 1;
     const entry = element("li", `${item.registration_id} · 修订 ${item.revision} · ${labels[item.status]}`);
     if (item.current_revision) entry.append(`（当前 ${item.current_revision}）`);
@@ -341,26 +376,36 @@ function renderBatchResult(items) {
   details.append(element("summary", `本次认可 ${counts.approved} 条 · 此前已认可 ${counts.already_approved} 条 · ` +
     `修订已变 ${counts.changed} 条 · 不可用 ${counts.unavailable} 条`), list);
   $("batch-result").replaceChildren(details);
+  notice($("batch-status"), counts.approved ? "批量认可已处理。" : "本次没有新增认可，请查看处理结果。");
 }
 
 async function approveBatch() {
-  if (state.batchPending || !state.batch?.items.length) return;
-  const project = state.project.project_id;
-  const snapshot = state.batch;
+  if (state.batchPending || !state.batch || !state.batchSelected.size) return;
+  const version = state.batchVersion;
+  const {items: targets, snapshot} = state.batch;
+  const selected = targets.filter((item) => state.batchSelected.has(item.registration_id));
+  const body = {items: targets, snapshot, selected};
   state.batchPending = true;
-  batchButton();
+  updateBatchControls();
+  $("batch-result").replaceChildren();
   notice($("batch-status"), "正在保存批量认可…");
   try {
-    const {items} = await api(projectPath("batch-approvals"), {method: "POST", body: snapshot});
-    if (state.project?.project_id !== project) return;
+    const {items} = await api(projectPath("batch-approvals"), {
+      method: "POST", body, signal: AbortSignal.timeout(30000),
+    });
+    if (version !== state.batchVersion) return;
     if (!Array.isArray(items)) throw new Error(errors.invalid_response);
-    notice($("batch-status"), "");
     renderBatchResult(items);
+    state.batchSelected.clear();
+    if (document.activeElement === document.body) $("batch-result").querySelector("summary").focus();
   } catch (error) {
-    if (state.project?.project_id === project) showError(error, $("batch-status"));
+    if (version !== state.batchVersion) return;
+    if (error.code === "connection") {
+      notice($("batch-status"), "无法连接服务，未能确认保存结果。可重试同一批勾选。", "error");
+    } else showError(error, $("batch-status"));
   } finally {
     state.batchPending = false;
-    batchButton();
+    updateBatchControls();
   }
 }
 
@@ -453,20 +498,53 @@ function renderRows() {
       element("small", audit ? `审计修订 ${item.revision}` : displayDate(item.registered_at)));
     control.append(left, right);
     control.addEventListener("click", () => loadDetail(id, undefined, true));
+    if (!audit && canReview()) {
+      row.className = "selectable-record";
+      const checkbox = element("input");
+      checkbox.type = "checkbox";
+      checkbox.dataset.batchRecord = id;
+      checkbox.dataset.revision = item.revision;
+      checkbox.setAttribute("aria-label", `勾选登记 ${id} · ${title}`);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) state.batchSelected.add(id);
+        else state.batchSelected.delete(id);
+        clearBatchFeedback();
+        updateBatchControls();
+      });
+      const selection = element("label", null, "batch-check record-select");
+      selection.append(checkbox);
+      row.append(selection);
+    }
     row.append(control);
     list.append(row);
   }
   $("rows").replaceChildren(list);
+  updateBatchControls();
+}
+
+function revealMobileDetail() {
+  if (!matchMedia("(max-width: 850px)").matches) return;
+  $("dossier-title").focus({preventScroll: true});
+  $("detail").closest(".dossier").scrollIntoView({block: "start"});
 }
 
 async function loadDetail(id, revision, reveal = false) {
+  const key = JSON.stringify([id, revision]);
+  const detail = $("detail");
+  if (key === state.detailKey && (reveal || detail.getAttribute("aria-busy") === "true")) {
+    if (reveal && detail.getAttribute("aria-busy") === "false") revealMobileDetail();
+    return;
+  }
+  state.detailKey = key;
   const version = ++state.detailVersion;
   state.selected = id;
+  $("return-to-records").hidden = false;
   for (const row of $("rows").querySelectorAll("[data-record]")) {
     row.setAttribute("aria-current", String(row.dataset.record === id));
   }
-  $("detail").setAttribute("aria-busy", "true");
-  $("detail").replaceChildren(empty("正在读取详情…"));
+  detail.setAttribute("aria-busy", "true");
+  detail.replaceChildren(empty("正在读取详情…"));
+  detail.scrollTop = 0;
   try {
     const suffix = `${state.view}/${encodeURIComponent(id)}${revision ? `?revision=${revision}` : ""}`;
     const record = await api(projectPath(suffix));
@@ -475,19 +553,17 @@ async function loadDetail(id, revision, reveal = false) {
     else renderAudit(record);
   } catch (error) {
     if (version !== state.detailVersion) return;
+    state.detailKey = null;
     if (error.status === 401) showLogin(error.message);
     else {
       const failure = empty(error.message);
       failure.append(" ", button("重试", () => loadDetail(id, revision)));
-      $("detail").replaceChildren(failure);
+      detail.replaceChildren(failure);
     }
   } finally {
     if (version === state.detailVersion) {
-      $("detail").setAttribute("aria-busy", "false");
-      const panel = $("detail").closest(".dossier");
-      if (reveal && (matchMedia("(max-width: 850px)").matches || panel.getBoundingClientRect().top < 0)) {
-        panel.scrollIntoView({block: "start"});
-      }
+      detail.setAttribute("aria-busy", "false");
+      if (reveal) revealMobileDetail();
     }
   }
 }
@@ -854,11 +930,21 @@ for (const id of ["registration-filters", "audit-filters"]) {
   });
 }
 $("more").addEventListener("click", () => loadRows(true));
+$("return-to-records").addEventListener("click", () => {
+  const active = $("rows").querySelector('[aria-current="true"]') || $("ledger-title");
+  active.focus({preventScroll: true});
+  active.scrollIntoView({block: "center"});
+});
 $("approve-batch").addEventListener("click", approveBatch);
-$("registration-filters").addEventListener("input", () => {
-  state.batchVersion += 1;
-  state.batch = null;
-  batchButton();
+$("select-batch-all").addEventListener("change", (event) => {
+  state.batchSelected = new Set(event.target.checked ? state.batch.revisions.keys() : []);
+  clearBatchFeedback();
+  updateBatchControls();
+});
+$("registration-filters").addEventListener("input", (event) => {
+  if (!registrationFilters.includes(event.target.name)) return;
+  resetBatch();
+  if (canReview()) notice($("batch-status"), "筛选条件已修改，请先应用筛选。");
 });
 $("metric-group").addEventListener("change", renderMetrics);
 $("editor-form").addEventListener("submit", submitEditor);

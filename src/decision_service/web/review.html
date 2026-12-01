@@ -48,7 +48,7 @@
 
       <div class="workbench">
         <section class="panel ledger" aria-labelledby="ledger-title">
-          <div class="panel-head"><h2 id="ledger-title">决策登记</h2><span id="row-count" role="status"></span></div>
+          <div class="panel-head"><h2 id="ledger-title" tabindex="-1">决策登记</h2><span id="row-count" role="status"></span></div>
           <form id="registration-filters" class="filters" aria-label="登记筛选">
             <label>场景<input name="scene_query" type="search" placeholder="输入场景关键词"></label>
             <label>样本<select name="sample_kind"><option value="natural">自然登记</option><option value="exercise">演练</option><option value="">全部样本</option></select></label>
@@ -58,9 +58,14 @@
             <button type="submit" class="button secondary">筛选</button>
           </form>
           <div id="batch-panel" class="batch-panel" hidden>
-            <button type="button" id="approve-batch" class="button secondary" disabled>批量认可（0 条）</button>
-            <p id="batch-status" class="notice" role="status" hidden></p>
-            <div id="batch-result"></div>
+            <div class="batch-actions">
+              <label class="batch-check"><input type="checkbox" id="select-batch-all" disabled>全选筛选结果<span id="batch-total"></span></label>
+              <button type="button" id="approve-batch" class="button primary" hidden>批量认可</button>
+            </div>
+            <div id="batch-feedback" aria-live="polite" aria-atomic="true">
+              <p id="batch-status" class="notice" hidden></p>
+              <div id="batch-result"></div>
+            </div>
           </div>
           <form id="audit-filters" class="filters" aria-label="审计筛选" hidden>
             <label>场景<input name="scene_query" type="search" placeholder="输入场景关键词"></label>
@@ -73,8 +78,11 @@
         </section>
 
         <section class="panel dossier" aria-labelledby="dossier-title">
-          <div class="panel-head"><h2 id="dossier-title">详情</h2></div>
-          <div id="detail" class="detail" aria-busy="false"></div>
+          <div class="panel-head">
+            <h2 id="dossier-title" tabindex="-1">详情</h2>
+            <button type="button" id="return-to-records" class="button secondary" hidden>返回列表</button>
+          </div>
+          <div id="detail" class="detail" role="region" aria-labelledby="dossier-title" aria-busy="false" tabindex="0"></div>
         </section>
       </div>
     </div>

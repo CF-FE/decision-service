@@ -249,9 +249,14 @@ class V2Audit:
         signature = self._approval_signature(caller, project_id, batch["items"])
         if not hmac.compare_digest(signature, batch["snapshot"]):
             raise APIError("invalid_request")
+        targets = batch["items"] if batch["selected"] is None else batch["selected"]
+        signed = {item["registration_id"]: item["revision"] for item in batch["items"]}
+        if (len({item["registration_id"] for item in targets}) != len(targets)
+                or any(signed.get(item["registration_id"]) != item["revision"] for item in targets)):
+            raise APIError("invalid_request")
         results = []
         with self.store.transaction(write=True) as conn:
-            for item in batch["items"]:
+            for item in targets:
                 registration_id, revision = item["registration_id"], item["revision"]
                 latest = self.ledger._registration_row(conn, project_id, registration_id)
                 if latest is None:

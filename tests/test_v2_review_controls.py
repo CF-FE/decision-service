@@ -116,6 +116,31 @@ def test_batch_uses_signed_filter_snapshot_and_exact_revisions(tmp_path):
         assert {item.get("opinion_id") for item in replay} == {item.get("opinion_id") for item in result}
 
 
+def test_batch_explicit_subset_requires_signed_targets_and_keeps_unchecked_items_untouched(tmp_path):
+    with client(tmp_path) as http:
+        for key in ("one", "two", "three"):
+            register(http, key, "cover")
+        register(http, "outside-filter", "audio")
+        headers = auth("reviewer")
+        preview = http.get(BATCH, headers=headers, params={"scene_query": "cover"}).raise_for_status().json()
+        targets = {row["registration_id"]: row for row in preview["items"]}
+        one, two = targets["one"], targets["two"]
+        for selection in (None, [], [one, one], [{**one, "revision": 2}],
+                          [two, {"registration_id": "outside-filter", "revision": 1}]):
+            assert http.post(BATCH, headers=headers, json={**preview, "selected": selection}).status_code == 400
+        assert http.get(AUDITS, headers=headers).json()["items"] == []
+        register(http, "two", "cover", revision=2)
+        register(http, "arrived-after-preview", "cover")
+        body = {**preview, "selected": [one, two]}
+        first = http.post(BATCH, headers=headers, json=body).raise_for_status().json()["items"]
+        second = http.post(BATCH, headers=headers, json=body).raise_for_status().json()["items"]
+        assert [item["status"] for item in first] == ["approved", "changed"]
+        assert [item["status"] for item in second] == ["already_approved", "changed"]
+        assert first[0]["opinion_id"] == second[0]["opinion_id"]
+        [audit] = http.get(AUDITS, headers=headers).json()["items"]
+        assert audit["registration_id"] == one["registration_id"] and len(audit["opinions"]) == 1
+
+
 def test_scene_queries_are_literal_and_filter_before_paging(tmp_path):
     with client(tmp_path) as http:
         for key, scene, kind in (("a", "audio.cut", "natural"), ("b", "Cover.Same_Size中文", "natural"),

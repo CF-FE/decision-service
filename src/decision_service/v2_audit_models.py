@@ -53,6 +53,13 @@ class ApprovalTarget(Payload):
 class ApprovalBatch(Payload):
     snapshot: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
     items: Annotated[list[ApprovalTarget], Field(min_length=1)]
+    selected: Annotated[list[ApprovalTarget], Field(min_length=1)] | None = None
+
+    @model_validator(mode="after")
+    def explicit_selection(self):
+        if self.selected is None and "selected" in self.model_fields_set:
+            raise ValueError("selected must contain at least one target when provided")
+        return self
 
 
 class AuditAdvance(Payload):
