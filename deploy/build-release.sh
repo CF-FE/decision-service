@@ -14,4 +14,5 @@ uv export --locked --no-dev --no-emit-project --no-cache -o "$output_dir/require
 uv build --wheel --no-cache --out-dir "$output_dir"
 cp deploy/decision-service.service deploy/caddy-route.example deploy/config.example.json \
     deploy/install-provider-key.py deploy/sync-project-names.py \
-    deploy/decision-service-workspace-directory.service deploy/decision-service-workspace-directory.timer "$output_dir/"
+    deploy/decision-service-workspace-directory.service deploy/decision-service-workspace-directory.timer \
+    deploy/decision-service-workspace-directory.sysusers "$output_dir/"

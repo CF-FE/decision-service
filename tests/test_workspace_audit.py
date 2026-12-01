@@ -27,6 +27,7 @@ FUTURE = str(UUID(int=3))
 EXPLICIT = str(UUID(int=4))
 OTHER_WORKSPACE_PROJECT = str(UUID(int=5))
 STATIC_SAME_ACTOR = str(UUID(int=6))
+NATIVE_USER = str(UUID(int=7))
 PERMISSIONS = {"list_v2_registrations", "get_v2_registration", "list_v2_audits", "get_v2_audit",
                "open_v2_audit", "advance_v2_audit", "record_v2_poll", "list_v2_audit_projects"}
 
@@ -34,6 +35,7 @@ PERMISSIONS = {"list_v2_registrations", "get_v2_registration", "list_v2_audits",
 def directory(path, projects, *, workspace=WORKSPACE, age=0):
     path.write_text(json.dumps({
         "workspace_id": workspace,
+        "source_user_id": NATIVE_USER,
         "fetched_at": int(datetime.now(timezone.utc).timestamp()) - age,
         "projects": [{"project_id": project, "name": name} for project, name in projects.items()],
     }))
@@ -48,9 +50,13 @@ def test_native_full_scan_is_atomic_and_uses_exact_workspace(tmp_path):
 
     def native(request):
         assert request.method == "GET"
-        assert request.url.path == "/api/projects"
         assert request.headers["X-Workspace-ID"] == WORKSPACE
         assert request.headers["Authorization"] == "Bearer test-credential"
+        if request.url.path == "/api/me":
+            return httpx.Response(200, json={"id": FOREIGN if failure == "wrong_user" else NATIVE_USER})
+        if request.url.path == f"/api/workspaces/{WORKSPACE}":
+            return httpx.Response(200, json={"id": FOREIGN if failure == "wrong_workspace" else WORKSPACE})
+        assert request.url.path == "/api/projects"
         offset = int(request.url.params["offset"])
         limit = int(request.url.params["limit"])
         offsets.append(offset)
@@ -70,13 +76,13 @@ def test_native_full_scan_is_atomic_and_uses_exact_workspace(tmp_path):
         })
 
     def sync():
-        return refresh("https://native.test", WORKSPACE, "test-credential", output,
+        return refresh("https://native.test", WORKSPACE, NATIVE_USER, "test-credential", output,
                        transport=httpx.MockTransport(native))
 
     assert sync()["projects"] == 102
     assert offsets == [0, 100, 0, 100]
     last_success = output.read_bytes()
-    for reason in ["unavailable", "foreign", "duplicate", "truncated", "unstable"]:
+    for reason in ["wrong_user", "wrong_workspace", "unavailable", "foreign", "duplicate", "truncated", "unstable"]:
         failure = reason
         offsets.clear()
         with pytest.raises((httpx.HTTPStatusError, ValueError)):
