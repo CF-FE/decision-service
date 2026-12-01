@@ -49,8 +49,11 @@ rtk proxy .venv/bin/python plugin/package_plugin.py cloud-skill \
 | 至少一个项目具有 `read` 或 `audit` | `list_v2_registrations`、`get_v2_registration`、`list_v2_audits`、`get_v2_audit`。 |
 | 至少一个项目具有 `audit` 或 `review` | `open_v2_audit`、`advance_v2_audit`。具有 `curate` 的身份也可发现 `advance_v2_audit`。 |
 | 至少一个项目具有 `audit` | `record_v2_poll`。 |
+| 启用工作区目录后，已登记的默认审计员、项目覆盖身份或现任显式审计员 | `list_v2_audit_projects`。该只读工具按调用身份返回有效项目 UUID。使用工作区目录的审计身份可调用上述七项 v2 项目工具，实际权限逐项目检查。 |
 
 工具发现根据连接身份的权限返回。调用时服务逐项目核验动作权限；审批和数据可见范围以服务端配置为准。用获准的原生连接在新会话分别调用 v1 的 `get_decision` 和 v2 的 `list_v2_registrations` 或 `list_v2_audits`，只记录所查项目、范围、结果和限制。对仅有 v1 授权的连接，三个 v1 工具为预期目录。
+
+工作区审计接入后，原 OAuth 身份的预期目录为 3 个 v1 和 8 个 v2 工具。先在新的本地 MCP 握手验证 `list_v2_audit_projects`，按照返回的项目 UUID 分别核对只读登记。云端在服务上线和 Skill 更新完成后刷新原连接一次，再开新会话重复核对。目录不可用时继续已返回的显式项目，按 [Dot 定时巡查](v2/dot-worker.md#工作区自动接入和项目专属审计员)记录失败并等待下一次轮询。
 
 ## 验证
 
