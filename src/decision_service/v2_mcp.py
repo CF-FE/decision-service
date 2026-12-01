@@ -11,6 +11,7 @@ from .settings import Name
 from .storage import canonical
 from .v2_audit_models import AuditAdvance, AuditOpen, Ref, Revision
 from .v2_ledger import RegistrationID
+from .v2_managed_poll import ManagedPoll, ManagedPollInput
 from .v2_polls import PollReport
 
 
@@ -91,6 +92,14 @@ class V2Tools:
         if settings.workspace_audit is not None:
             self._add("list_v2_audit_projects", NoInput, self.list_audit_projects, (), {"audit_projects"},
                       "List this Dot's effective project assignments from the trusted workspace directory and explicit grants.")
+            if ledger is not None and audits is not None:
+                self.managed_poll = ManagedPoll(audits, ledger, settings, self.list_audit_projects)
+                tool = Tool(name="run_v2_poll", inputSchema=ManagedPollInput.model_json_schema(),
+                            description="Preview assigned audit work, prepare a bounded opinion claim, "
+                                        "then execute or read back the saved poll ID. Multica is outside this scope.",
+                            annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                                        idempotentHint=False, openWorldHint=False))
+                self._tools[tool.name] = (tool, ManagedPollInput, self.managed_poll.call, (), {"managed_poll"})
 
     def list_audit_projects(self, caller):
         dynamic = (self.settings.workspace_audit_actor(caller) or self.settings.workspace_override_actor(caller))
@@ -126,6 +135,8 @@ class V2Tools:
         if self.settings.workspace_audit is not None:
             if self.settings.workspace_audit_actor(caller) or self.settings.workspace_override_actor(caller):
                 grants.update({"audit", "audit_projects"})
+                if self.settings.workspace_audit_actor(caller):
+                    grants.add("managed_poll")
             elif any("audit" in permissions and self.settings.v2_auditors.get(project_id) == caller.caller_scope
                      for project_id, permissions in caller.v2_grants.items()):
                 grants.add("audit_projects")
@@ -137,5 +148,7 @@ class V2Tools:
             data = model.model_validate_json(canonical(arguments))
         except (ValueError, UnicodeError):
             raise APIError("invalid_request") from None
+        if name == "run_v2_poll":
+            return method(caller, data)
         return method(caller, *(getattr(data, key) for key in positional),
                       **data.model_dump(exclude=set(positional)))

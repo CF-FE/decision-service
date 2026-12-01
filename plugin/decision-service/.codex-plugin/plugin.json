@@ -1,6 +1,6 @@
 {
   "name": "decision-service",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Evaluate bounded decisions, read back decision records, and report observed outcomes.",
   "author": {"name": "CF-FE"},
   "repository": "https://github.com/CF-FE/decision-service",

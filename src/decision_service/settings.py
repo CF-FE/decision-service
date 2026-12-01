@@ -76,6 +76,34 @@ class WorkspaceAuditSettings(BaseModel):
         return overrides
 
 
+class ManagedPollTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    audit_id: str
+    opinion_id: str
+    registration_revision: int = Field(ge=1, le=2**63 - 1)
+
+    _source_ids = field_validator("audit_id", "opinion_id")(project_uuid)
+
+
+class ManagedPollSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    write_mode: Literal["disabled", "pilot", "assigned"] = "disabled"
+    project_id: str | None = None
+    targets: list[ManagedPollTarget] = Field(default_factory=list, max_length=25)
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> Self:
+        if self.write_mode == "pilot":
+            if not self.project_id or not self.targets:
+                raise ValueError("pilot managed poll requires one project and exact targets")
+            project_uuid(self.project_id)
+            if len({(item.audit_id, item.opinion_id) for item in self.targets}) != len(self.targets):
+                raise ValueError("pilot managed poll targets must be unique")
+        elif self.project_id is not None or self.targets:
+            raise ValueError("only the pilot managed poll accepts fixed targets")
+        return self
+
+
 def load_credentials(data, prefix, fields):
     for field in fields:
         env_key = prefix + field.upper()
@@ -92,6 +120,7 @@ class Settings(BaseModel):
     callers: dict[Name, Caller] = Field(default_factory=dict, repr=False)
     v2_auditors: dict[Name, Name] = Field(default_factory=dict)
     workspace_audit: WorkspaceAuditSettings | None = None
+    managed_poll: ManagedPollSettings = Field(default_factory=ManagedPollSettings)
     # Browser exchange credentials are separate from program and OAuth identities.
     v2_web_logins: dict[Name, Caller] = Field(default_factory=dict, repr=False)
     service_bank_ids: list[Name] = Field(default_factory=list)
@@ -133,6 +162,8 @@ class Settings(BaseModel):
                            if caller.caller_scope in override_scopes)
                     or policy.overrides.keys() & self.v2_auditors.keys()):
                 raise ValueError("workspace overrides require independent v2-only identities and unambiguous projects")
+        elif self.managed_poll.write_mode != "disabled":
+            raise ValueError("managed poll writes require the enrolled workspace OAuth identity")
         return self
 
     def audit_directory(self):

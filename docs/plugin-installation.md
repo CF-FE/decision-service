@@ -50,10 +50,15 @@ rtk proxy .venv/bin/python plugin/package_plugin.py cloud-skill \
 | 至少一个项目具有 `audit` 或 `review` | `open_v2_audit`、`advance_v2_audit`。具有 `curate` 的身份也可发现 `advance_v2_audit`。 |
 | 至少一个项目具有 `audit` | `record_v2_poll`。 |
 | 启用工作区目录后，已登记的默认审计员、项目覆盖身份或现任显式审计员 | `list_v2_audit_projects`。该只读工具按调用身份返回有效项目 UUID。使用工作区目录的审计身份可调用上述七项 v2 项目工具，实际权限逐项目检查。 |
+| 启用受管巡查后，原获准的工作区审计 OAuth 身份 | `run_v2_poll`。同一工具提供只读 `preview`、原票 `status`，以及需单独启用的 `prepare`、`execute`。执行按认证主体、项目与冻结意见范围核权。 |
 
 工具发现根据连接身份的权限返回。调用时服务逐项目核验动作权限；审批和数据可见范围以服务端配置为准。用获准的原生连接在新会话分别调用 v1 的 `get_decision` 和 v2 的 `list_v2_registrations` 或 `list_v2_audits`，只记录所查项目、范围、结果和限制。对仅有 v1 授权的连接，三个 v1 工具为预期目录。
 
 工作区审计接入后，原 OAuth 身份的预期目录为 3 个 v1 和 8 个 v2 工具。先在新的本地 MCP 握手验证 `list_v2_audit_projects`，按照返回的项目 UUID 分别核对只读登记。云端在服务上线和 Skill 更新完成后刷新原连接一次，再开新会话重复核对。目录不可用时继续已返回的显式项目，按 [Dot 定时巡查](v2/dot-worker.md#工作区自动接入和项目专属审计员)记录失败并等待下一次轮询。
+
+受管巡查上线后，原工作区审计 OAuth 身份的预期目录为 3 个 v1 和 9 个 v2 工具。插件发布验收使用新 MCP 握手核对目录，用 `run_v2_poll` 的 `preview` 模式只读核项目、待办或反馈欠项；已有获准票据时可读取 `status`。原 CLI 巡查继续需要宿主两份凭据、共享私有状态和真实调度运行号。服务生成的 `poll_id` 关联有限意见签收，计划 ID 和实际平台运行证据各自保留。
+
+已启用受管签收的原计划应先持久留存 `prepare` 返回的 `poll_id`。准备回包不明时，可使用原已留存的 `idempotency_key` 及同一输入重新读取；执行回包不明先按原 `poll_id` 查 `status`，需要续查时再沿原号 `execute`。有限签收票的完成状态只覆盖指定意见，完整分页、到期反馈、Multica 原件与完整巡查回执沿各自原流程。[受管巡查提案](v2/dot-mcp-poll-feasibility.md)
 
 ## 验证
 

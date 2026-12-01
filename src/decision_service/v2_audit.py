@@ -383,25 +383,40 @@ class V2Audit:
             if permission == "audit" and (actor != self.settings.auditor(project_id)
                                           or (actor != audit["assigned_to"] and not unassigned_claim)):
                 raise APIError("forbidden_scope")
-            previous = self._previous(conn, project_id, actor, operation_id, request_digest)
-            if previous is not None:
-                return self._view(previous, caller)
-            if permission == "audit" and action != "claim":
-                _require(audit["claimed_at"] is not None, "audit_not_claimed")
-            if not self._already_applied(audit, action, data):
-                _require(wire["expected_revision"] == audit["revision"], "audit_revision_changed")
-                timestamp = datetime.now(timezone.utc).isoformat()
-                previous_assignee = audit["assigned_to"]
-                handler = getattr(self, "_" + action)
-                handler(audit, data, caller, timestamp)
-                if unassigned_claim:
-                    audit["assigned_to"] = actor
-                event = data
-                if action == "reassign":
-                    event = {**data, "previous_assignee": previous_assignee, "assignee": audit["assigned_to"]}
-                self._save(conn, audit, operation_id, action, actor, timestamp, event)
-            self._remember(conn, project_id, actor, operation_id, request_digest, audit)
-            return self._view(audit, caller)
+            result = self._apply_advance(conn, caller, audit, wire, data, request_digest, unassigned_claim,
+                                         permission == "audit")
+            return self._view(result, caller)
+
+    def _apply_advance(self, conn, caller, audit, wire, data, request_digest, assign, require_claim):
+        project_id, actor = audit["project_id"], caller.caller_scope
+        action, operation_id = wire["action"], wire["operation_id"]
+        previous = self._previous(conn, project_id, actor, operation_id, request_digest)
+        if previous is not None:
+            return previous
+        if require_claim and action != "claim":
+            _require(audit["claimed_at"] is not None, "audit_not_claimed")
+        if not self._already_applied(audit, action, data):
+            _require(wire["expected_revision"] == audit["revision"], "audit_revision_changed")
+            timestamp = datetime.now(timezone.utc).isoformat()
+            previous_assignee = audit["assigned_to"]
+            handler = getattr(self, "_" + action)
+            handler(audit, data, caller, timestamp)
+            if assign:
+                audit["assigned_to"] = actor
+            event = data
+            if action == "reassign":
+                event = {**data, "previous_assignee": previous_assignee, "assignee": audit["assigned_to"]}
+            self._save(conn, audit, operation_id, action, actor, timestamp, event)
+        self._remember(conn, project_id, actor, operation_id, request_digest, audit)
+        return audit
+
+    def claim_poll_opinion(self, conn, caller, audit, opinion_id, operation_id):
+        """Apply an exact claim inside the managed poll's authorized transaction."""
+        data = {"opinion_id": opinion_id}
+        wire = {"action": "claim", "operation_id": operation_id, "expected_revision": audit["revision"]}
+        return self._apply_advance(conn, caller, audit, wire, data,
+                                   _digest(["advance", audit["audit_id"], {**wire, "data": data}]),
+                                   audit["assigned_to"] is None, True)
 
     @staticmethod
     def _already_applied(audit, action, data):
