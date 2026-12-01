@@ -11,7 +11,9 @@ param(
     [string]$RequestTokenSha256,
     [string[]]$AllowedBanks,
     [string]$TlsCertFile,
-    [string]$TlsKeyFile
+    [string]$TlsKeyFile,
+    [string]$RuntimeSourceDirectory,
+    [string]$RuntimeSha256
 )
 
 Set-StrictMode -Version Latest
@@ -27,22 +29,63 @@ function Set-ReaderAcl([string]$Path) {
     if ($LASTEXITCODE -ne 0) { throw 'Reader ACL setup failed.' }
 }
 
+function Get-ReaderRuntimeFiles([string]$Path) {
+    $entry = Get-Item -LiteralPath $Path -Force
+    if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw 'Reader runtime cannot contain reparse points.'
+    }
+    if ($entry.PSIsContainer) {
+        foreach ($child in Get-ChildItem -LiteralPath $Path -Force) {
+            Get-ReaderRuntimeFiles $child.FullName
+        }
+    } else {
+        $entry
+    }
+}
+
+function Get-ReaderRuntimeSha256([string]$Path) {
+    if (!(Test-Path -LiteralPath (Join-Path $Path 'python.exe') -PathType Leaf)) {
+        throw 'Reader runtime does not contain Python.'
+    }
+    $hashes = [System.Collections.Generic.SortedDictionary[string,string]]::new([System.StringComparer]::Ordinal)
+    foreach ($file in Get-ReaderRuntimeFiles $Path) {
+        $relative = $file.FullName.Substring($Path.Length + 1).Replace('\', '/')
+        $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+        $hashes.Add($relative, $digest)
+    }
+    $rows = foreach ($entry in $hashes.GetEnumerator()) { "$($entry.Key) $($entry.Value)`n" }
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes(($rows -join ''))
+        [System.BitConverter]::ToString($hasher.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $hasher.Dispose()
+    }
+}
+
 function Remove-Reader {
     if (!(Test-Path -LiteralPath $Marker -PathType Leaf) -or
+        ((Get-Item -LiteralPath $Root -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or
+        ((Get-Item -LiteralPath $Marker -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or
         (Get-Content -Raw -LiteralPath $Marker).Trim() -cne $Name) {
         throw 'Reader ownership marker unavailable.'
     }
     $files = @('.decision-service-owner', 'reader.py', 'config.json', 'upstream.key')
+    $runtime = Join-Path $Root 'runtime'
     $unexpected = @(Get-ChildItem -LiteralPath $Root -Force | Where-Object {
-        $_.Name -cnotin $files -or $_.PSIsContainer -or ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+        ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or
+        ($_.PSIsContainer -and $_.Name -cne 'runtime') -or
+        (!$_.PSIsContainer -and $_.Name -cnotin $files)
     })
     if ($unexpected.Count -gt 0) { throw 'Reader directory has unexpected content.' }
+    if (Test-Path -LiteralPath $runtime) { Get-ReaderRuntimeFiles $runtime | Out-Null }
     $task = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
     if ($task) {
         if ($task.State -eq 'Running') { Stop-ScheduledTask -TaskName $Name }
         Unregister-ScheduledTask -TaskName $Name -Confirm:$false
     }
     Get-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    if (Test-Path -LiteralPath $runtime) { Remove-Item -LiteralPath $runtime -Recurse -Force }
     foreach ($file in $files) {
         $path = Join-Path $Root $file
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
@@ -55,7 +98,22 @@ if ($Action -eq 'Remove') {
     return
 }
 
-if (!(Test-Path -LiteralPath $Python -PathType Leaf)) { throw 'Win Python environment unavailable.' }
+if ($RuntimeSourceDirectory -or $RuntimeSha256) {
+    if ($RuntimeSourceDirectory -cnotmatch '^D:\\Hindsight\\tmp\\dsr-runtime-[0-9a-f]{8}\\runtime$' -or
+        $RuntimeSha256 -cnotmatch '^[0-9a-f]{64}$') {
+        throw 'Reader runtime requires a dedicated staging path and SHA-256.'
+    }
+    foreach ($parent in @('D:\Hindsight', 'D:\Hindsight\tmp', (Split-Path -Parent $RuntimeSourceDirectory))) {
+        if ((Get-Item -LiteralPath $parent -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw 'Reader runtime staging cannot use reparse points.'
+        }
+    }
+    if ((Get-ReaderRuntimeSha256 $RuntimeSourceDirectory) -cne $RuntimeSha256) {
+        throw 'Reader runtime does not match the staging manifest.'
+    }
+} elseif (!(Test-Path -LiteralPath $Python -PathType Leaf)) {
+    throw 'Win Python environment unavailable.'
+}
 if (!$ReaderPath -or $ReaderSha256 -cnotmatch '^[0-9a-f]{64}$' -or
     (Get-FileHash -Algorithm SHA256 -LiteralPath $ReaderPath).Hash.ToLowerInvariant() -cne $ReaderSha256) {
     throw 'Reader does not match the release manifest.'
@@ -100,6 +158,14 @@ try {
     Copy-Item -LiteralPath $ReaderPath -Destination $destination
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $destination).Hash.ToLowerInvariant() -cne $ReaderSha256) {
         throw 'Reader installation hash mismatch.'
+    }
+    if ($RuntimeSourceDirectory) {
+        $runtime = Join-Path $Root 'runtime'
+        Copy-Item -LiteralPath $RuntimeSourceDirectory -Destination $runtime -Recurse
+        if ((Get-ReaderRuntimeSha256 $runtime) -cne $RuntimeSha256) {
+            throw 'Reader runtime installation hash mismatch.'
+        }
+        $Python = Join-Path $runtime 'python.exe'
     }
     $upstream = Join-Path $Root 'upstream.key'
     [System.IO.File]::WriteAllText($upstream, $nativeKey, [System.Text.Encoding]::ASCII)

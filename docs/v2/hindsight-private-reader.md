@@ -24,3 +24,9 @@ Decision Service 可以通过一条受管的私网 HTTP 连接调用 Win 上的 
 5. 需回退时，由同一发布者将上述三项连同旧凭据来源一起恢复，先验原路径可管理。再按需要通过 Windows 安装器的 `-Action Remove` 移除自有任务、防火墙规则及安装文件。Win 原生 Hindsight、已有 SSH 路径与公网插件的发布独立维护。
 
 安装器监听成功只表示本机启动。生产验收以 VPS 服务运行身份的读取和原权限边界为准。
+
+### 独立 Python 运行目录
+
+如果现有 Python 的目录 ACL 不允许 LocalService 执行，可为 reader 单独准备受保护的运行目录。在 Win 的 `D:\Hindsight\tmp\dsr-runtime-<8 位小写十六进制>\runtime` 放置 CPython 与固定版本的公开依赖，保留包来源和版本，并用同一 LocalService 身份执行 `python.exe -I -B` 检查解释器、依赖导入和运行目录。暂存目录由管理员和 SYSTEM 写入，LocalService 只读及执行。仅收录解释器和依赖文件，排除 Hindsight 的凭据、配置、日志、缓存和私有包。
+
+为每个文件生成一行 `相对路径 空格 小写文件 SHA-256 LF`，相对路径用 `/`。按序数顺序排列相对路径，对合并后的 UTF-8 内容计算 SHA-256。安装时传 `RuntimeSourceDirectory` 和 `RuntimeSha256`。安装器对暂存目录和复制到 reader 目录中的运行文件分别校验，再以 LocalService 启动。验收后清理暂存目录。卸载时清理 reader 自己的运行目录，Hindsight 现有运行目录的 ACL 保持原样。
