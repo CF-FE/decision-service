@@ -1,6 +1,6 @@
 # Decision Service 插件安装
 
-云端和本地包共用 [Decision Service Skill](../skill/decision-service/SKILL.md) 和三个 MCP 工具。MCP 是部署服务上的 Streamable HTTP 入口，工具使用与 [REST v1](api-contract.md) 相同的核心、权限和记录。
+云端和本地包共用 [Decision Service Skill](../skill/decision-service/SKILL.md)，通过同一 Streamable HTTP MCP 入口连接服务。三个 v1 工具沿用 [REST v1](api-contract.md) 的身份、权限和记录。v2 工具由服务根据调用者已有项目授权发现，插件包更新 Skill 与版本。
 
 使用部署方已验证的完整 MCP URL。云端 App 和本地 Codex 分别完成 Decision Service 的原生 OAuth 授权。程序接入使用单独发放的 caller 凭据。
 
@@ -19,7 +19,7 @@ rtk proxy codex mcp login decision-service
 
 本地包使用 Codex 兼容 manifest 和 `.mcp.json`。默认使用 Codex 的 OAuth 凭据存储。完成登录后，在新开的本地 Desktop 会话和 CLI 分别检查 `decision-service` 工具，并按获准的 `request_id` 运行一次 `get_decision`。CLI 安装回执、工具发现和查询结果分别核对。参见 [Codex 插件命令](https://learn.chatgpt.com/docs/developer-commands) 和 [Codex MCP 配置](https://learn.chatgpt.com/docs/extend/mcp)。
 
-更新已安装的本地 Skill 时，提升本地 manifest 的补丁版本，将新 manifest 和 Skill 同步到已注册的 marketplace 源目录，再运行 `rtk proxy codex plugin add decision-service@cf-fe-decision-local`。沿用原 MCP 配置与 OAuth 登录，并从安装结果核对版本和 Skill 内容。
+从已推送并核对的远端 `main` 提交打包。更新已安装的本地插件时，将同次构建的 manifest 和 Skill 同步到原注册 marketplace 源目录，再运行 `rtk proxy codex plugin add decision-service@cf-fe-decision-local --json`。沿用原 MCP URL、连接配置和 OAuth 登录，读回安装版本并核对 Skill 哈希。打开新会话后核对工具；仅在原连接明确要求登录时，通过该连接完成 OAuth。
 
 对已有安全凭据注入的本地调用进程，可用 `--auth bearer` 构建环境变量版本。进程从 `DECISION_SERVICE_MCP_TOKEN` 读取 caller token。该版本的安装验证限于实际获得变量的进程。
 
@@ -36,6 +36,21 @@ rtk proxy .venv/bin/python plugin/package_plugin.py cloud-skill \
 ```
 
 这个 ZIP 用于更新同一原生插件，引用原有 `.app.json`。首次挂载 Skill 及后续更新都应从当前发布读取 manifest。兼容清单中的 `./skills` 和 `./skills/` 都可用于打包，已有路径原样保留。Task Mailbox 已在同一账号验证过原生 App 路径，其初版直接打包的 MCP 插件曾显示为仅限桌面。参见 [原生创建步骤](https://developers.openai.com/plugins/build/plugins#create-and-test-a-plugin-locally-with-an-mcp-server) 和 [Task Mailbox 接入记录](https://github.com/ghyghoo8/create-network-sh/blob/main/fastmcp/task-mailbox/clients/README.md)。
+
+服务部署并通过 MCP 握手后，更新已安装的原生私有插件。用 Plugin Creator 读取该插件的当前发布和 App 绑定，从同一远端 `main` 提交生成 ZIP，以当前 release ID 为并发保护写回同一插件。读回新 release、Skill 和 App ID，核实旧连接和私有范围。
+
+原生连接的工具目录由 MCP 发现。若新工具尚未显示，在 [ChatGPT 插件页](https://chatgpt.com/plugins) 打开原 **Decision Service Cloud** 的自定义 MCP 连接并选择 **Refresh**。核对刷新后显示的工具清单，在新会话中选择同一插件。若宿主提示重新授权，使用该原生连接的 OAuth。项目 Web 会话凭据供 Web 使用。[OpenAI 的工具目录刷新步骤](https://developers.openai.com/apps-sdk/deploy/connect-chatgpt#refresh-metadata)
+
+## v1 与 v2 工具发现
+
+| 调用身份 | 可发现工具 |
+| --- | --- |
+| 已有 v1 授权 | `evaluate_decision`、`get_decision`、`record_decision_feedback`。 |
+| 至少一个项目具有 `read` 或 `audit` | `list_v2_registrations`、`get_v2_registration`、`list_v2_audits`、`get_v2_audit`。 |
+| 至少一个项目具有 `audit` 或 `review` | `open_v2_audit`、`advance_v2_audit`。具有 `curate` 的身份也可发现 `advance_v2_audit`。 |
+| 至少一个项目具有 `audit` | `record_v2_poll`。 |
+
+工具发现根据连接身份的权限返回。调用时服务逐项目核验动作权限；审批和数据可见范围以服务端配置为准。用获准的原生连接在新会话分别调用 v1 的 `get_decision` 和 v2 的 `list_v2_registrations` 或 `list_v2_audits`，只记录所查项目、范围、结果和限制。对仅有 v1 授权的连接，三个 v1 工具为预期目录。
 
 ## 验证
 

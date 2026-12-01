@@ -28,6 +28,7 @@ def test_local_marketplace_contains_the_skill_and_native_auth(tmp_path, extra_ar
     manifest = json.loads((local / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
     mcp = json.loads((local / manifest["mcpServers"]).read_text(encoding="utf-8"))
     assert manifest["name"] == "decision-service"
+    assert manifest["version"] == "0.1.2"
     assert (local / manifest["skills"] / "decision-service/SKILL.md").read_bytes() == SKILL.read_bytes()
     assert mcp["mcpServers"]["decision-service"] == {"url": ENDPOINT, **credentials}
 
@@ -36,8 +37,9 @@ def test_local_marketplace_contains_the_skill_and_native_auth(tmp_path, extra_ar
     ("1.0.0", {}, "1.0.1"),
     ("1.0.2", {"skills": "./skills", "keywords": []}, "1.0.3"),
 ])
+@pytest.mark.parametrize("default_prompt", [None, ["First", "Second"]])
 def test_cloud_update_preserves_native_app_binding_and_presentation(
-    tmp_path, source_version, source_skills, next_version
+    tmp_path, source_version, source_skills, next_version, default_prompt
 ):
     native_manifest = tmp_path / "native-plugin.json"
     native_app = tmp_path / "native-app.json"
@@ -47,7 +49,7 @@ def test_cloud_update_preserves_native_app_binding_and_presentation(
         "version": source_version,
         "description": "Native private MCP App",
         "apps": "./.app.json",
-        "interface": {"displayName": "Decision Service Cloud", "defaultPrompt": ["First", "Second"]},
+        "interface": {"displayName": "Decision Service Cloud", "defaultPrompt": default_prompt},
         **source_skills,
     }
     native_manifest.write_text(json.dumps(source), encoding="utf-8")
