@@ -12,7 +12,7 @@
 | 4. 原 Agent Skill、凡人规则及宿主 | 仓库规范与插件部署后，同步原平台 Skill，再按原生身份与已发布规则核对 Mac 正式入口。 | 平台 Skill revision `1 → 2 → 3`。凡人仓库 PR #26 合入 `c5301933`，Mac 正式入口已只读验证。 |
 | 5. 负责人派生登记授权 | 先验任命快照，再于同一受管切换中移交凡人的临时静态 `register`。原云端审计、Web 人评和其他项目权限各沿其配置。 | 12 月 1 日 23:54:42 读回 `88f8df4`，服务健康 200，目录单元成功，定时器启用。原演练意见保留，受管写仍为 `disabled`。生产运行版 `0.1.0-workspace-register-88f8df451b61`。 |
 
-制品均从各自推送后的远端 `main` 固定提交构建。服务 wheel SHA-256，`1b8fc4b` 为 `15dc101efa961e3770302144cfc357dc2b7916e48cce1854aeb01e5a251556da`，`88f8df4` 为 `ace6c6ede5c66fa263cb136fd978960a8341aabca2aff2e2e1ccbc1763042d0b`。后一版发布包的 Python 文件与独立复核源码一致。插件与平台 Skill 此后沿用包含受管工具说明的 `1b8fc4b` 源正文。
+基础服务与网关制品按上表固定对应远端 `main` 的发布提交。旧入口收敛制品见下文。服务 wheel SHA-256，`1b8fc4b` 为 `15dc101efa961e3770302144cfc357dc2b7916e48cce1854aeb01e5a251556da`，`88f8df4` 为 `ace6c6ede5c66fa263cb136fd978960a8341aabca2aff2e2e1ccbc1763042d0b`。后一版发布包的 Python 文件与独立复核源码一致。本地及云端插件继续沿用包含受管工具说明的 `1b8fc4b` 源正文。Multica 平台 Skill 后续修订见旧入口收敛回执。
 
 [Decision Service v2 主线](https://github.com/CF-FE/decision-service/commit/88f8df451b611bf343f5641fe2fd11158b934a75) · [腾讯 Multica 0.13.0 升级回执](https://github.com/CF-FE/multica-4-dot/blob/f13996f4c81fab6645736598fa0ec081288f7362/docs/tencent-upgrade.md#升级回执) · [Multica 网关部署与 CLOU-129 回执](https://github.com/CF-FE/multica-4-dot/blob/f13996f4c81fab6645736598fa0ec081288f7362/deployment/multica-backend/README.md#2026-12-01-decision-service-v2-网关换版回执)
 
@@ -94,9 +94,25 @@ P1 六个固定目标来自原云端 OAuth 只读核对，使用意见所见的�
 | 范围 | 当前状态与后续补录 |
 | --- | --- |
 | Multica 原生工作流、触发和项目入口 | 已完成并独立读回。Default 原本无旧转派；两个具名工作流 `4a2e1770-6805-458e-9fca-13a026a21a6d`、`422a6ad6-9fd3-4d77-bebf-f394d439fa12` 均已清除 `started_2` 转派，保留各自业务流转及独立审核。原生前后对账为 133 张卡、23 个在途 Run，数量与原记录一致。工作区状态键 `started_2` 保留，路由引用和卡片占用均为 0。 |
-| 平台 Skill、Agent 挂载及运行启动路径 | 已分派平台与运行路径负责人。平台新 Skill 已同步，旧启动路径、原挂载和兼容调用的清理待该负责人提交逐项回执。 |
+| cloud-work 平台 Skill 与 Agent | 12 月 2 日 00:29:14 按原 ID 读回三项 Skill 与三位岗位的新指令，17 位相关 Agent 的 Skill 和 MCP 分配与更新前一致。00:33:39 补记 decision-service 正文的来源，独立读回 revision 5。 |
+| mac-work 旧运行入口 | 12 月 2 日 00:28:47，`~/.multica/decision-loop/run` 已切到专用恢复制品 `decision-loop.pyz`，入口为 `recovery_main`。切换保留原配置、凭据和 SQLite 文件，事前 SQLite 快照完整性通过。00:31:15 独立读回确认启动器指向该制品。凡人新检查点继续走项目专用入口。 |
+| win-work 旧知识入口 | 00:32:25，win-work 宿主 `~/.multica/decision-loop/run.cmd` 切到同一恢复制品，保留启动器及元数据 ACL、配置、凭据和原 SQLite。00:32:49 独立确认同一哈希、启动器绑定、`recovery_main`、既有知识代理及凡人 bank 映射。 |
 
-续补时记录工作区、对象 ID 或提交、旧新路径、执行时点、在途对账和回退依据。仅有分工或仓库改动时保留待核。
+### 平台原位修订和制品验收
+
+| Skill | 原 ID 与修订 | 来源 |
+| --- | --- | --- |
+| `decision-service` | `bc3c9391-77a7-4010-86f9-9bf199c9c1f7`，`3 → 4 → 5` | revision 4 在正文增加项目入口与旧决定恢复规则，revision 5 仅更新 `SOURCE.json`。上游为 Decision Service 仓库 `1b8fc4b`，平台覆盖段与渲染脚本来自 Multica 仓库 `9aa58f5`。两个插件的发行版本沿用上文。 |
+| `workspace-coordination` | `f2d07e40-d395-4033-8090-ac15952428c5`，`18 → 20` | Multica 仓库 `skills/workspace-coordination/SKILL.md` 和 `references/decision-feedback.md`。 |
+| `multica-backend` | `0699d0f7-5e3e-4a03-a0e9-1b025dcba122`，`4 → 5` | Multica 仓库 `skills/multica-backend/SKILL.md`。 |
+
+同批原位更新凡人项目负责人 `24b84d8a-54b6-4a42-8bf1-221ee61930cd`、win-work Hermes 知识管理员 `7fe827c7-11ad-4afa-ba03-9f883deb16c4` 和 Mike `47bd6ead-eec5-4ab1-a3be-f13d9d8efd2d`。按原项目、规则和宿主选择入口，既有旧单元沿原回件补齐。岗位和 Skill 的平台读回按 API 原件核对。decision-service 生效正文 SHA-256 为 `4f99a3e18d1231655a67a60e367a7acd61c431a9ef40c913bc408f7ee4330a1e`。复做时将 `SOURCE.json` 所指上游原始 Skill 交给 `python3 deployment/decision-loop/render-cloud-work-skill.py UPSTREAM_SKILL_MD`，比较生效正文摘要，再按原 ID 与当前 revision 更新并读回。[平台覆盖来源和渲染步骤](https://github.com/CF-FE/multica-4-dot/blob/9aa58f50a3003a2941702d934a5de1b627387548/docs/decision-recall-loop.md#当前入口)
+
+两个宿主的恢复制品源提交为 Multica 仓库 `f7f041d3118f52795f8b3d0cd01efb25cb43955a`，实际安装的 SHA-256 为 `82fa9dbae7221ec43d6467f1c88ed5c0d7b7c3c537a66b0e6a00050d130a6d68`。发布时在对应源码运行 `sh deployment/decision-loop/build-recovery.sh NEW_OUTPUT_DIRECTORY`，核制品入口和哈希，安装前保全原账本，启动器应固定到已核版本。恢复范围由原检查点、身份、项目、单元、既有采用和冻结请求确定。修复覆盖已有原生采用、无服务 `decision_id` 且尚无结果回件的旧单元。恢复首笔结果后重放应命中同一评论。[Multica PR #4](https://github.com/CF-FE/multica-4-dot/pull/4) · [构建入口](https://github.com/CF-FE/multica-4-dot/blob/f7f041d3118f52795f8b3d0cd01efb25cb43955a/deployment/decision-loop/build-recovery.sh) · [原决策回收与恢复手册](https://github.com/CF-FE/multica-4-dot/blob/f7f041d3118f52795f8b3d0cd01efb25cb43955a/docs/decision-recall-loop.md)
+
+独立 QA 对最终源码运行 348 项测试与 242 项子测试，1 项依赖 Windows 锁与 DPAPI 的测试在 macOS 跳过。独立 QA 从 mac-work 实际启动器读回同一 SHA-256，并用该制品对隔离 Multica、Decision Service 和 SQLite 验证新旧入口约束、旧首次回件、投递回包丢失重放及知识回件精确签收。一次反馈提交成功但回包丢失的复跑仅发出一次 HTTP 提交。mac-work 原账本只读盘点有 2 笔采用尚无冻结结果，其中 1 笔无服务决定 ID，继续由原单元负责。
+
+以上原位更新与实装读回作为入口清理的发布证据。新自然任务的实际加载、原卡回件和后续审计继续按本手册待验项留证。
 
 ## 回退与下一轮负责人
 
@@ -106,6 +122,7 @@ P1 六个固定目标来自原云端 OAuth 只读核对，使用意见所见的�
 | 目录错误、登记误授或负责人未撤权 | 服务维护人在同一受管锁内暂停或撤下 `workspace_registration`，必要时回退目录单元。恢复任何临时静态 `register` 前，先从 Multica 核当前原生具名任命、项目范围和程序实际认证身份。只为当前任命且身份核对一致的主体按授权范围恢复。当前空缺或身份存疑时维持关闭。项目规则切换按登记时点决定归属，在途仍沿原 ID 收尾。[迁移与回退](migration-and-cutover.md#回退与切换验收) |
 | Hindsight 读回失败、误授权或网络异常 | 服务维护人恢复切换前的三项配置及原凭据，核公网和原路径，再由 Win/网络维护人按原 ACL 与安装器范围处理 reader。回退独立 reader 不改上游 Hindsight 原运行目录。 |
 | 网关、平台 Skill 或插件回归 | 网关维护人暂停受影响项目新写，沿原交接 ID 查证，按网关手册切上一版。Skill 用当前 revision 按原 ID 恢复已核正文及引用文件，再核 Agent。插件维护人沿同一原安装入口回到兼容发布，验证 OAuth 与旧工具，保留 App 绑定和受众。 |
+| 旧恢复启动器异常 | 宿主维护人先暂停新写，保存上线后的原账本和原件。按宿主从 `releases/before-recovery-f7f041d3118f` 恢复启动器与 `release.json` 并核原制品，mac-work 基线 `77d58ac`，win-work 基线 `d3e061e`。用 SQLite 备份核对，优先沿当前账本补回，保留 Win ACL 和原知识代理。旧自动转派继续停用。 |
 | P1 出现越界、重复或缺可信触发证据 | 服务维护人先将受管写恢复 `disabled`，G8 保留旧票及原输出供对账。回查原 `poll_id` 和实际意见，核第七条及其他意见未被改变。完整巡查失败按 CLI 的原号恢复合同办理。 |
 
 **待验与承接人。** 云端 G8 回传 12 月 2 日 08:00 原工作计划的定时只读结果。主会话独立核验 P1 六条签收和跨时段复核，服务维护方管理 pilot 开关。原卡完整追收与写入需由网关维护方、原云端 Dot 和具名接收者在获准项目验收。凡人负责人和现有独立审核角色用首笔真实自然新卡核登记、采用、结果及后续自然复验，保留 v1 历史和演练分母口径。P0、手动探测、CLOU-129/130 和六张演练的原回执留作各自验收依据。
