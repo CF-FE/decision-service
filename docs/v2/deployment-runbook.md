@@ -108,11 +108,11 @@ P1 六个固定目标来自原云端 OAuth 只读核对，使用意见所见的�
 
 同批原位更新凡人项目负责人 `24b84d8a-54b6-4a42-8bf1-221ee61930cd`、win-work Hermes 知识管理员 `7fe827c7-11ad-4afa-ba03-9f883deb16c4` 和 Mike `47bd6ead-eec5-4ab1-a3be-f13d9d8efd2d`。按原项目、规则和宿主选择入口，既有旧单元沿原回件补齐。岗位和 Skill 的平台读回按 API 原件核对。decision-service 生效正文 SHA-256 为 `4f99a3e18d1231655a67a60e367a7acd61c431a9ef40c913bc408f7ee4330a1e`。复做时将 `SOURCE.json` 所指上游原始 Skill 交给 `python3 deployment/decision-loop/render-cloud-work-skill.py UPSTREAM_SKILL_MD`，比较生效正文摘要，再按原 ID 与当前 revision 更新并读回。[平台覆盖来源和渲染步骤](https://github.com/CF-FE/multica-4-dot/blob/9aa58f50a3003a2941702d934a5de1b627387548/docs/decision-recall-loop.md#当前入口)
 
-两个宿主的恢复制品源提交为 Multica 仓库 `f7f041d3118f52795f8b3d0cd01efb25cb43955a`，实际安装的 SHA-256 为 `82fa9dbae7221ec43d6467f1c88ed5c0d7b7c3c537a66b0e6a00050d130a6d68`。发布时在对应源码运行 `sh deployment/decision-loop/build-recovery.sh NEW_OUTPUT_DIRECTORY`，核制品入口和哈希，安装前保全原账本，启动器应固定到已核版本。恢复范围由原检查点、身份、项目、单元、既有采用和冻结请求确定。修复覆盖已有原生采用、无服务 `decision_id` 且尚无结果回件的旧单元。恢复首笔结果后重放应命中同一评论。[Multica PR #4](https://github.com/CF-FE/multica-4-dot/pull/4) · [构建入口](https://github.com/CF-FE/multica-4-dot/blob/f7f041d3118f52795f8b3d0cd01efb25cb43955a/deployment/decision-loop/build-recovery.sh) · [原决策回收与恢复手册](https://github.com/CF-FE/multica-4-dot/blob/f7f041d3118f52795f8b3d0cd01efb25cb43955a/docs/decision-recall-loop.md)
+两个宿主的恢复制品源提交为 Multica 仓库 `f7f041d3118f52795f8b3d0cd01efb25cb43955a`，实际安装的 SHA-256 为 `82fa9dbae7221ec43d6467f1c88ed5c0d7b7c3c537a66b0e6a00050d130a6d68`。发布时在对应源码运行 `sh deployment/decision-loop/build-recovery.sh NEW_OUTPUT_DIRECTORY`，核制品入口和哈希，安装前保全原账本，启动器应固定到已核版本。恢复范围由原检查点、身份、项目、单元、既有采用和冻结请求确定。修复覆盖已有原生采用、无服务 `decision_id` 且尚无结果回件的旧单元。恢复首笔结果后重放应命中同一评论。[构建入口](https://github.com/CF-FE/multica-4-dot/blob/f7f041d3118f52795f8b3d0cd01efb25cb43955a/deployment/decision-loop/build-recovery.sh) · [原决策回收与恢复手册](https://github.com/CF-FE/multica-4-dot/blob/f7f041d3118f52795f8b3d0cd01efb25cb43955a/docs/decision-recall-loop.md)
 
-独立 QA 对最终源码运行 348 项测试与 242 项子测试，1 项依赖 Windows 锁与 DPAPI 的测试在 macOS 跳过。独立 QA 从 mac-work 实际启动器读回同一 SHA-256，并用该制品对隔离 Multica、Decision Service 和 SQLite 验证新旧入口约束、旧首次回件、投递回包丢失重放及知识回件精确签收。一次反馈提交成功但回包丢失的复跑仅发出一次 HTTP 提交。mac-work 原账本只读盘点有 2 笔采用尚无冻结结果，其中 1 笔无服务决定 ID，继续由原单元负责。
+独立 QA 对最终源码运行 348 项测试与 242 项子测试，1 项依赖 Windows 锁与 DPAPI 的测试在 macOS 跳过。独立 QA 从 mac-work 实际启动器读回同一 SHA-256，并用该制品对隔离 Multica、Decision Service 和 SQLite 验证新旧入口约束、旧首次回件、投递回包丢失重放及知识回件精确签收。一次反馈提交成功但回包丢失的复跑仅发出一次 HTTP 提交。win-work 从实际安装的 `run.cmd` 在隔离 HOME 演练，空新检查点退出码为 2，旧请求沿用原标识，首次采用与结果均取得回件，重放复用同一结果回件，换版本被拒绝，生产写入为 0。mac-work 原账本只读盘点有 2 笔采用尚无冻结结果，其中 1 笔无服务决定 ID，继续由原单元负责。
 
-以上原位更新与实装读回作为入口清理的发布证据。新自然任务的实际加载、原卡回件和后续审计继续按本手册待验项留证。
+清退源码已随 Multica PR #4 合入 `multica-4-dot/main`，远端合并提交为 `a93bd4c797a95e87e0012fc6a6ce5cd849e7f24e`。两台宿主现场验收对应的已安装代码制品仍为 `f7f041d`。新自然任务的实际加载、原卡回件和后续审计继续按本手册待验项留证。[Multica PR #4](https://github.com/CF-FE/multica-4-dot/pull/4) · [主线合并提交](https://github.com/CF-FE/multica-4-dot/commit/a93bd4c797a95e87e0012fc6a6ce5cd849e7f24e)
 
 ## 回退与下一轮负责人
 
