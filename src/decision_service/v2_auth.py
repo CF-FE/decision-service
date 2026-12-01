@@ -18,9 +18,17 @@ _COOKIE = "__Host-decision-review"
 _SESSION_SECONDS = 8 * 3600
 
 
-def require_project(caller: Caller, project_id: str, permission: V2Permission) -> None:
-    if project_id not in caller.project_ids or permission not in caller.v2_grants.get(project_id, []):
-        raise APIError("forbidden_scope")
+def require_project(caller: Caller, project_id: str, permission: V2Permission, settings=None) -> None:
+    if project_id in caller.project_ids and permission in caller.v2_grants.get(project_id, ()):
+        return
+    if permission == "audit" and settings is not None and settings.workspace_audit_granted(caller, project_id):
+        return
+    raise APIError("forbidden_scope")
+
+
+def require_audit_read(caller, project_id, settings):
+    permission = "read" if "read" in caller.v2_grants.get(project_id, ()) else "audit"
+    require_project(caller, project_id, permission, settings)
 
 
 class Login(StrictModel):
@@ -41,6 +49,7 @@ class ReviewSessions:
     def __init__(self, store, settings, caller_for_bearer):
         self.store = store
         self.caller_for_bearer = caller_for_bearer
+        self.directory = settings.audit_directory
         self.logins = {_hash(token): caller for token, caller in settings.v2_web_logins.items()}
         self.project_names_path = settings.db_path.with_name("v2-project-names.json")
         with store.transaction(write=True) as conn:
@@ -106,7 +115,7 @@ class ReviewSessions:
 
         @app.get("/v2/projects")
         def projects(caller: Caller = Depends(self.authenticate)):
-            names = self.project_names()
+            names = {**self.project_names(), **(self.directory() or {})}
             return {"caller_scope": caller.caller_scope,
                     "projects": [{"project_id": p, "permissions": sorted(set(permissions)),
                                   **({"name": names[p]} if p in names else {})}

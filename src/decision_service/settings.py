@@ -4,7 +4,9 @@ import re
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator, model_validator
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, StringConstraints, field_validator, model_validator
+
+from .workspace_directory import load_directory, project_uuid
 
 Name = Annotated[str, StringConstraints(min_length=1, strip_whitespace=False, pattern=r"\S")]
 V2Permission = Literal["register", "read", "review", "audit", "curate"]
@@ -16,6 +18,7 @@ class Caller(BaseModel):
     project_ids: list[Name]
     bank_ids: list[Name]
     v2_grants: dict[Name, list[V2Permission]] = Field(default_factory=dict)
+    _oauth_principal: str | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def validate_projects(self) -> Self:
@@ -52,6 +55,26 @@ class GitHubOAuthSettings(BaseModel):
         return url
 
 
+class WorkspaceAuditSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    workspace_id: str
+    default_scope: Name
+    oauth_principal: Name
+    overrides: dict[str, Name] = Field(default_factory=dict)
+    max_age_seconds: int = Field(default=1800, ge=60, le=86400)
+    directory_path: Path | None = None
+
+    _workspace_uuid = field_validator("workspace_id")(project_uuid)
+
+    @field_validator("overrides")
+    @classmethod
+    def override_projects(cls, overrides):
+        for project in overrides:
+            project_uuid(project)
+        return overrides
+
+
 def load_credentials(data, prefix, fields):
     for field in fields:
         env_key = prefix + field.upper()
@@ -67,6 +90,7 @@ class Settings(BaseModel):
     db_path: Path = Path("decision-service.sqlite3")
     callers: dict[Name, Caller] = Field(default_factory=dict, repr=False)
     v2_auditors: dict[Name, Name] = Field(default_factory=dict)
+    workspace_audit: WorkspaceAuditSettings | None = None
     # Browser exchange credentials are separate from program and OAuth identities.
     v2_web_logins: dict[Name, Caller] = Field(default_factory=dict, repr=False)
     service_bank_ids: list[Name] = Field(default_factory=list)
@@ -98,7 +122,50 @@ class Settings(BaseModel):
             if not any(c.caller_scope == scope and "audit" in c.v2_grants.get(project, [])
                        for c in self.callers.values()):
                 raise ValueError("auditor assignment requires a matching project audit grant")
+        if policy := self.workspace_audit:
+            if (self.github_oauth is None
+                    or self.github_oauth.principals.get(policy.oauth_principal) != policy.default_scope):
+                raise ValueError("workspace audit default requires the enrolled OAuth identity")
+            if (set(policy.overrides.values()) - (program_scopes - {policy.default_scope})
+                    or policy.overrides.keys() & self.v2_auditors.keys()):
+                raise ValueError("workspace overrides require independent identities and unambiguous projects")
         return self
+
+    def audit_directory(self):
+        policy = self.workspace_audit
+        if policy is None:
+            return None
+        return load_directory(policy.directory_path or self.db_path.with_name("v2-workspace-directory.json"),
+                              policy.workspace_id, policy.max_age_seconds)
+
+    def workspace_audit_actor(self, caller):
+        policy = self.workspace_audit
+        return bool(policy and caller.caller_scope == policy.default_scope
+                    and caller._oauth_principal == policy.oauth_principal)
+
+    def workspace_override_actor(self, caller):
+        return bool(self.workspace_audit and caller.caller_scope in self.workspace_audit.overrides.values())
+
+    def audit_route(self, project_id, directory=None):
+        if scope := self.v2_auditors.get(project_id):
+            return {"caller_scope": scope, "source": "explicit"}
+        if self.workspace_audit is not None and directory is not None and project_id in directory:
+            if scope := self.workspace_audit.overrides.get(project_id):
+                return {"caller_scope": scope, "source": "workspace_override"}
+            return {"caller_scope": self.workspace_audit.default_scope, "source": "workspace_default"}
+        return None
+
+    def auditor(self, project_id):
+        route = self.audit_route(project_id, self.audit_directory())
+        return route["caller_scope"] if route else None
+
+    def workspace_audit_granted(self, caller, project_id, *, directory=None):
+        is_default = self.workspace_audit_actor(caller)
+        if not is_default and not self.workspace_override_actor(caller):
+            return False
+        route = self.audit_route(project_id, self.audit_directory() if directory is None else directory)
+        return bool(route and route["caller_scope"] == caller.caller_scope
+                    and route["source"] == ("workspace_default" if is_default else "workspace_override"))
 
     def outcome_caller(self, bank_id, source):
         matches = [caller for caller in self.callers.values() if caller.caller_scope == source.caller_scope

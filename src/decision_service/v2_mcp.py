@@ -14,6 +14,10 @@ from .v2_ledger import RegistrationID
 from .v2_polls import PollReport
 
 
+class NoInput(StrictModel):
+    pass
+
+
 class ProjectInput(StrictModel):
     project_id: Name
 
@@ -60,8 +64,9 @@ class PollInput(ProjectInput):
 class V2Tools:
     """Keep tool discovery and dispatch attached to the same service methods."""
 
-    def __init__(self, ledger, audits, polls):
+    def __init__(self, ledger, audits, polls, settings):
         self._tools = {}
+        self.settings = settings
         if ledger is not None:
             self._add("list_v2_registrations", RegistrationListInput, ledger.list_registrations,
                       ("project_id",), {"read", "audit"},
@@ -83,6 +88,27 @@ class V2Tools:
         if polls is not None:
             self._add("record_v2_poll", PollInput, polls.record, ("project_id", "body"), {"audit"},
                       "Record the actual extent of one audit and feedback scan under its stable run ID.", write=True)
+        if settings.workspace_audit is not None:
+            self._add("list_v2_audit_projects", NoInput, self.list_audit_projects, (), {"audit_projects"},
+                      "List this Dot's effective project assignments from the trusted workspace directory and explicit grants.")
+
+    def list_audit_projects(self, caller):
+        dynamic = (self.settings.workspace_audit_actor(caller) or self.settings.workspace_override_actor(caller))
+        explicit = [project_id for project_id, grants in caller.v2_grants.items()
+                    if "audit" in grants and self.settings.v2_auditors.get(project_id) == caller.caller_scope]
+        if not dynamic and not explicit:
+            raise APIError("forbidden_scope")
+        directory = self.settings.audit_directory()
+        if dynamic and directory is None:
+            raise APIError("unavailable")
+        project_ids = set(explicit)
+        if dynamic:
+            project_ids.update(project_id for project_id in directory
+                               if self.settings.workspace_audit_granted(caller, project_id, directory=directory))
+        return {"caller_scope": caller.caller_scope,
+                "projects": [{"project_id": project_id, **self.settings.audit_route(project_id, directory),
+                              **({"name": directory[project_id]} if directory and project_id in directory else {})}
+                             for project_id in sorted(project_ids)]}
 
     def _add(self, name, model, method, positional, grants, description, *, write=False):
         tool = Tool(name=name, description=description, inputSchema=model.model_json_schema(),
@@ -95,6 +121,12 @@ class V2Tools:
 
     def tools_for(self, caller):
         grants = {grant for project in caller.v2_grants.values() for grant in project}
+        if self.settings.workspace_audit is not None:
+            if self.settings.workspace_audit_actor(caller) or self.settings.workspace_override_actor(caller):
+                grants.update({"audit", "audit_projects"})
+            elif any("audit" in permissions and self.settings.v2_auditors.get(project_id) == caller.caller_scope
+                     for project_id, permissions in caller.v2_grants.items()):
+                grants.add("audit_projects")
         return [tool for tool, _, _, _, allowed in self._tools.values() if allowed & grants]
 
     def call(self, name, caller, arguments):

@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh Decision Service Multica directory every five minutes
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

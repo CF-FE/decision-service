@@ -40,7 +40,7 @@ class DecisionMCPEndpoint:
         if ledger is not None or audits is not None or polls is not None:
             from .v2_mcp import V2Tools
 
-            v2 = V2Tools(ledger, audits, polls)
+            v2 = V2Tools(ledger, audits, polls, settings)
         lookup_schema = DecisionLookup.model_json_schema()
         lookup_schema["oneOf"] = [{"required": ["decision_id"]}, {"required": ["request_id"]}]
         tools = [

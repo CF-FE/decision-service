@@ -770,18 +770,22 @@ function findingDetails(heading, finding) {
 }
 
 function auditStatus(record) {
-  return record.status === "waiting_claim" && !record.assigned_to ? "waiting_assignment" : record.status;
+  return record.status === "waiting_claim" && !record.assigned_to && !record.audit_route
+    ? "waiting_assignment" : record.status;
 }
 
 function renderAudit(record) {
   const actions = element("div", null, "actions");
   actions.append(button("查看当时登记版本", () => navigateRegistration(record.registration_id, record.seen_revision)));
   const claim = record.claim;
+  const route = record.audit_route;
   const sections = [
     title(claim.statement, `${claim.step} · 审计修订 ${record.revision}`, record.audit_id),
     facts([["审计状态", chip(auditStatus(record))], ["登记编号", record.registration_id],
       ["所见登记版本", record.seen_revision], ["审计来源", record.source === "sample" ? "Dot 主动选案" : "人工复核"],
       ["审计接收者", record.assigned_to || "待指派"],
+      ["当前指派规则", route ? `${route.caller_scope} · ${route.source === "workspace_default" ? "工作区默认" : "项目专属"}` : null],
+      ["待改派", record.reassignment_required ? "接收者由复核人改派" : null],
       ["Dot 签收时间", record.claimed_at ? displayDate(record.claimed_at) : (record.assigned_to ? "待签收" : null)]]),
     actions,
     section("原主张与出处", facts([["范围", claim.scope], ["出处", references(claim.evidence_refs)]])),

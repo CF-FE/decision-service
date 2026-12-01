@@ -14,7 +14,7 @@ from .errors import APIError
 from .settings import Caller
 from .storage import canonical, digest
 from .v2_audit_models import ADVANCE_MODELS, ApprovalBatch, AuditAdvance, AuditOpen, Thread
-from .v2_auth import require_project
+from .v2_auth import require_audit_read, require_project
 from .v2_ledger import now
 
 
@@ -68,10 +68,6 @@ def _requires_attention(audit):
     return (audit["status"] != "completed"
             or any(x["claimed_at"] is None or (x["opinion"] == "disapprove" and x["reply"] is None)
                    for x in audit["opinions"]))
-
-
-def _require_read(caller, project_id):
-    require_project(caller, project_id, "audit" if "audit" in caller.v2_grants.get(project_id, ()) else "read")
 
 
 class V2Audit:
@@ -143,13 +139,16 @@ class V2Audit:
 
     def list_audits(self, caller, project_id, *, registration_id=None, assigned_to_me=False,
                     pending_only=False, limit=50, cursor=None, scene_query=None):
-        _require_read(caller, project_id)
+        require_audit_read(caller, project_id, self.settings)
         if (type(limit) is not int or not 1 <= limit <= 100
                 or type(assigned_to_me) is not bool or type(pending_only) is not bool):
             raise APIError("invalid_request")
         if cursor is not None and (not isinstance(cursor, str) or len(cursor) != 36):
             raise APIError("invalid_request")
         scene_query = (scene_query or "").strip()
+        route = self.settings.audit_route(project_id, self.settings.audit_directory())
+        can_claim_unassigned = bool(self.settings.workspace_audit and route
+                                    and route["caller_scope"] == caller.caller_scope)
         with self.store.transaction() as conn:
             position = 0
             if cursor is not None:
@@ -163,22 +162,29 @@ class V2Audit:
                 WHERE project_id = ? AND rowid > ?
                   AND (? IS NULL OR registration_id = ?)
                   AND (? = '' OR instr(lower(json_extract(record, '$.seen.scene_id')), lower(?)) > 0)
-                  AND (? = 0 OR assigned_to = ?)
+                  AND (? = 0 OR assigned_to = ? OR (? AND assigned_to IS NULL AND pending = 1))
                   AND (? = 0 OR pending = 1)
                 ORDER BY rowid LIMIT ?
             """, (project_id, position, registration_id, registration_id, scene_query, scene_query, assigned_to_me,
-                  caller.caller_scope, pending_only, limit + 1)).fetchall()
-        return {"items": [self._view(json.loads(row["record"]), caller) for row in rows[:limit]],
+                  caller.caller_scope, can_claim_unassigned, pending_only, limit + 1)).fetchall()
+        return {"items": [self._view(json.loads(row["record"]), caller, route=route) for row in rows[:limit]],
                 "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}
 
     def get_audit(self, caller, project_id, audit_id):
-        _require_read(caller, project_id)
+        require_audit_read(caller, project_id, self.settings)
         with self.store.transaction() as conn:
             return self._view(self._read(conn, project_id, audit_id), caller)
 
-    def _view(self, audit, caller):
+    def _view(self, audit, caller, *, route=None):
         record = deepcopy(audit)
-        banks = set(caller.bank_ids).intersection(self.settings.service_bank_ids)
+        banks = (set(caller.bank_ids).intersection(self.settings.service_bank_ids)
+                 if audit["project_id"] in caller.project_ids else set())
+        if self.settings.workspace_audit is not None:
+            route = route or self.settings.audit_route(audit["project_id"], self.settings.audit_directory())
+            record["audit_route"] = route
+            record["reassignment_required"] = bool(route and audit["assigned_to"]
+                                                   and route["caller_scope"] != audit["assigned_to"]
+                                                   and _requires_attention(audit))
         registrations = [record["seen"], *(x["sample"] for x in record["retest"])]
         for snapshot in registrations:
             snapshot["case_refs"] = [x for x in snapshot.get("case_refs", []) if x["bank_id"] in banks]
@@ -279,9 +285,9 @@ class V2Audit:
     def open_audit(self, caller, project_id, body):
         data = _parse(AuditOpen, body)
         human = data["source"] == "human"
-        require_project(caller, project_id, "review" if human else "audit")
+        require_project(caller, project_id, "review" if human else "audit", self.settings)
         self.ledger._require_read(caller, project_id)
-        if not human and self.settings.v2_auditors.get(project_id) != caller.caller_scope:
+        if not human and self.settings.auditor(project_id) != caller.caller_scope:
             raise APIError("forbidden_scope")
         if human != (data["opinion"] is not None):
             raise APIError("invalid_request")
@@ -291,7 +297,7 @@ class V2Audit:
     def _open_audit(self, conn, caller, project_id, data):
         actor = caller.caller_scope
         human = data["source"] == "human"
-        assignee = self.settings.v2_auditors.get(project_id)
+        assignee = self.settings.auditor(project_id)
         request_digest = _digest(["open", data])
         operation_id = data["operation_id"]
         registration_id = data["registration_id"]
@@ -347,28 +353,36 @@ class V2Audit:
         action = wire["action"]
         actor = caller.caller_scope
         permission = "review" if action in _REVIEW else "curate" if action == "case_revision" else "audit"
-        require_project(caller, project_id, permission)
+        require_project(caller, project_id, permission, self.settings)
         data = _parse(ADVANCE_MODELS[action], wire["data"])
         if permission == "curate":
             self._require_case_bank(caller, project_id, data["bank_id"])
         operation_id = wire["operation_id"]
         request_digest = _digest(["advance", audit_id, {**wire, "data": data}])
         with self.store.transaction(write=True) as conn:
+            audit = self._read(conn, project_id, audit_id)
+            unassigned_claim = (self.settings.workspace_audit is not None and action == "claim"
+                                and audit["assigned_to"] is None and _requires_attention(audit))
+            if permission == "audit" and (actor != self.settings.auditor(project_id)
+                                          or (actor != audit["assigned_to"] and not unassigned_claim)):
+                raise APIError("forbidden_scope")
             previous = self._previous(conn, project_id, actor, operation_id, request_digest)
             if previous is not None:
                 return self._view(previous, caller)
-            audit = self._read(conn, project_id, audit_id)
-            if permission == "audit" and (actor != audit["assigned_to"]
-                                          or actor != self.settings.v2_auditors.get(project_id)):
-                raise APIError("forbidden_scope")
             if permission == "audit" and action != "claim":
                 _require(audit["claimed_at"] is not None, "audit_not_claimed")
             if not self._already_applied(audit, action, data):
                 _require(wire["expected_revision"] == audit["revision"], "audit_revision_changed")
                 timestamp = datetime.now(timezone.utc).isoformat()
+                previous_assignee = audit["assigned_to"]
                 handler = getattr(self, "_" + action)
                 handler(audit, data, caller, timestamp)
-                self._save(conn, audit, operation_id, action, actor, timestamp, data)
+                if unassigned_claim:
+                    audit["assigned_to"] = actor
+                event = data
+                if action == "reassign":
+                    event = {**data, "previous_assignee": previous_assignee, "assignee": audit["assigned_to"]}
+                self._save(conn, audit, operation_id, action, actor, timestamp, event)
             self._remember(conn, audit, actor, operation_id, request_digest)
             return self._view(audit, caller)
 
@@ -786,7 +800,7 @@ class V2Audit:
 
     def _reassign(self, audit, data, caller, timestamp):
         self._scope(audit, data)
-        assignee = self.settings.v2_auditors.get(audit["project_id"])
+        assignee = self.settings.auditor(audit["project_id"])
         _require(assignee is not None and assignee != audit["assigned_to"] and _requires_attention(audit),
                  "new_configured_auditor_required")
         audit["assigned_to"] = assignee

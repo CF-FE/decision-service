@@ -85,7 +85,10 @@ class DecisionOAuth:
         if token is None or not set(self.provider.required_scopes).issubset(token.scopes):
             raise APIError("unauthenticated")
         login = (token.claims or {}).get("login")
-        caller = self.principals.get("github:" + login.casefold()) if isinstance(login, str) else None
+        principal = "github:" + login.casefold() if isinstance(login, str) else None
+        caller = self.principals.get(principal)
         if caller is None:
             raise APIError("forbidden_scope")
+        caller = caller.model_copy()
+        caller._oauth_principal = principal
         return caller

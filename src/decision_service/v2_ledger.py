@@ -11,7 +11,7 @@ from .errors import APIError
 from .models import MulticaOrigin, Revision, StrictModel, Version
 from .settings import Caller, Name
 from .storage import canonical
-from .v2_auth import require_project
+from .v2_auth import require_audit_read, require_project
 from .v2_cases import verify_case_reference
 from .v2_metrics import summarize
 
@@ -232,6 +232,7 @@ class Registration(StrictModel):
 class V2Ledger:
     def __init__(self, store, settings):
         self.store = store
+        self.settings = settings
         self.service_banks = set(settings.service_bank_ids)
 
     def initialize(self):
@@ -476,7 +477,8 @@ class V2Ledger:
 
     def _project(self, conn, row, as_of, caller):
         data = json.loads(row["body"])
-        readable_banks = self.service_banks.intersection(caller.bank_ids)
+        readable_banks = (self.service_banks.intersection(caller.bank_ids)
+                          if row["project_id"] in caller.project_ids else set())
         data["case_refs"] = [case for case in data["case_refs"] if case["bank_id"] in readable_banks]
         project_id = row["project_id"]
         accepted = []
@@ -497,10 +499,8 @@ class V2Ledger:
         return {**data, "project_id": project_id, "received_at": row["received_at"],
                 "accepted_feedback": accepted, "outstanding_events": outstanding}
 
-    @staticmethod
-    def _require_read(caller, project_id):
-        permissions = caller.v2_grants.get(project_id, ())
-        require_project(caller, project_id, "audit" if "audit" in permissions else "read")
+    def _require_read(self, caller, project_id):
+        require_audit_read(caller, project_id, self.settings)
 
     def get_registration(self, caller, project_id, registration_id, *, revision=None):
         self._require_read(caller, project_id)

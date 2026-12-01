@@ -45,8 +45,8 @@ class V2Polls:
             conn.execute("CREATE INDEX IF NOT EXISTS v2_poll_time ON v2_poll_runs(project, finished)")
 
     def record(self, caller, project_id, body):
-        require_project(caller, project_id, "audit")
-        if self.settings.v2_auditors.get(project_id) != caller.caller_scope:
+        require_project(caller, project_id, "audit", self.settings)
+        if self.settings.auditor(project_id) != caller.caller_scope:
             raise APIError("forbidden_scope")
         if not isinstance(body, PollReport):
             body = PollReport.model_validate_json(canonical(body))

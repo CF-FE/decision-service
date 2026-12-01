@@ -42,3 +42,13 @@ decision-feedback-evidence {"registration_id":"reg-cover-001","kind":"applicatio
 `kind` 为 `node`、`application` 或 `result`，节点标记的 `event_id` 用 `null`。只有节点以及本次到期事件的评论均核实作者、修订、节点和产物版本，且服务读回仍欠本次回执时，程序才为该追收号建立或续用样本审计。后续由有权 Dot 审阅，并由原身份处理采用、结果或验收。
 
 如当前云端定时入口无法提供持续可达的执行器、私有持久状态或两份原身份凭据，先记录实际缺项。用一张获准的原卡验证无在途 Run 的投递、掉线后读回、目标本人签收、分页完成报告与 Web 可读记录，再纳入已生效计划。
+
+### 工作区自动接入和项目专属审计员
+
+运维在 Decision Service 托管配置中维护 `workspace_audit`。配置字段是 Multica 原生 `workspace_id`、现有原 GitHub `oauth_principal`、它绑定的 `default_scope` 和目录文件的 `directory_path`。默认 30 分钟内的完整目录有效。Decision Service 只依据完整目录内的项目 UUID 授予原 OAuth 身份 v2 审计读取和办理权限。本地插件和云端插件沿同一 GitHub 登录适用；同名程序令牌沿已有权限运行。Web 人工审阅、v1 推理和回传、登记人业务写入及 Hindsight 沿各自原授权。
+
+托管主机使用 `deploy/decision-service-workspace-directory.service` 和同名 `.timer`。运维根据已核验的 Multica 网关配置填写 `/etc/decision-service/workspace-directory.env` 中的 `MULTICA_DIRECTORY_ORIGIN`、`MULTICA_DIRECTORY_WORKSPACE_ID`。对于已核验的受管私网 HTTP 原点，另设 `MULTICA_DIRECTORY_HTTP_OPTION=--allow-private-http`。定时器每五分钟以单独注入的原生目录读取凭据执行两次完整分页，核对工作区、总量和 UUID 后原子刷新 `/var/lib/decision-service-directory/v2-workspace-directory.json`。目录读取凭据仅交给同步进程，服务日志记录成功或失败及完成时间。暂时失败时沿上一份完整、未过期快照运行。目录过期时暂停工作区派生授权，恢复后自动继续。项目移除后，下一份成功快照撤销其派生授权。改名和同名均沿 UUID 区分。主机运维可以用 `systemctl start decision-service-workspace-directory.service` 立即刷新，再用 `journalctl -u decision-service-workspace-directory.service` 和 `systemctl list-timers decision-service-workspace-directory.timer` 核对。
+
+Dot 每轮先用相同 OAuth 身份调用 `list_v2_audit_projects`，逐个 UUID 调用原七项工具。运行器能取得该身份的受管访问令牌和 Multica 凭据时，可在上方命令中用 `--all-assigned-projects` 取代固定的 `--project-id`。云端连接用已有 OAuth 续期机制。发现目录不可用时记录本轮中断，留待恢复后按当前有效项目继续。原项目固定模式仍可用于专属 Bot 和隔离验收。
+
+项目负责人确认专属 Bot 后，由 Decision Service 托管配置维护人将它的独立调用主体加入 `workspace_audit.overrides`，键为原生项目 UUID。专属路由按目录成员资格生效。新 Bot 可使用独立程序凭据，`project_ids` 和 `v2_grants` 可留空，审计授权由该覆盖授予。原有 `v2_auditors` 专属指派与静态授权继续有效。项目从默认切至专属后，新审计交专属 Bot。未指派的旧审计由有效 Bot 首次签收时原子登记。有旧接收者的在途审计由该项目的复核人使用既有 `reassign` 操作改派，沿同一审计号和冻结交接号继续，原意见和各次签收保留。接任者核对已知的原线程投递；回包不明且当前 Multica 发送身份与冻结发送者不同的，保留欠项并请原发送者核证。

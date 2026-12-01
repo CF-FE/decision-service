@@ -511,7 +511,7 @@ async def scan_project(decision, multica, state, project_id, run_id, limit, *, n
         if len(set(identities)) != len(identities):
             raise PollError("duplicate_audit_in_scan")
         for audit in audits:
-            if audit["assigned_to"] != state.caller_scope or audit["project_id"] != project_id:
+            if not matches_assignment(audit, state.caller_scope) or audit["project_id"] != project_id:
                 raise PollError("audit_scope_mismatch")
             group = "new" if awaiting_claim(audit) else "in_progress"
             result[group].append(audit["audit_id"])
@@ -547,11 +547,14 @@ async def scan_project(decision, multica, state, project_id, run_id, limit, *, n
         try:
             audit = await decision("get_v2_audit", {"project_id": project_id, "audit_id": audit_id})
             if (audit["audit_id"] != audit_id or audit["project_id"] != project_id
-                    or audit["assigned_to"] != state.caller_scope):
+                    or not matches_assignment(audit, state.caller_scope)):
                 raise PollError("audit_scope_mismatch")
             ordinary = [row["opinion_id"] for row in audit["opinions"] if not row["claimed_at"]]
             if not audit["claimed_at"] or ordinary:
-                audit = await advance_audit(decision, project_id, audit, "claim", {}, sorted(ordinary))
+                reassignment = next((event["revision"] for event in reversed(audit["events"])
+                                     if event["action"] == "reassign"), None)
+                key = sorted(ordinary) if reassignment is None else [reassignment, sorted(ordinary)]
+                audit = await advance_audit(decision, project_id, audit, "claim", {}, key)
             for opinion in (audit["priority"] or {}).get("opinions", []):
                 if not opinion["claimed_at"]:
                     audit = await advance_audit(decision, project_id, audit, "claim",
@@ -586,6 +589,12 @@ async def sync_reports(decision, state, project_id):
         except PollError:
             unsent.append(previous["run_id"])
     return unsent
+
+
+def matches_assignment(audit, caller_scope):
+    return audit["assigned_to"] == caller_scope or (
+        audit["assigned_to"] is None and (audit.get("audit_route") or {}).get("caller_scope") == caller_scope
+    )
 
 
 def awaiting_claim(audit):
@@ -661,7 +670,16 @@ async def run(args, state):
         decision = await connect(args.decision_url, decision_token)
         multica = await connect(args.multica_url, multica_token) if decision is not None else None
         output = []
-        for project_id in dict.fromkeys(args.project_id):
+        project_ids = args.project_id
+        if not project_ids:
+            assignments = await (decision or decision_unavailable)("list_v2_audit_projects", {})
+            if assignments["caller_scope"] != state.caller_scope:
+                raise PollError("audit_scope_mismatch")
+            projects = assignments["projects"]
+            if any(project["caller_scope"] != state.caller_scope for project in projects):
+                raise PollError("audit_scope_mismatch")
+            project_ids = [project["project_id"] for project in projects]
+        for project_id in dict.fromkeys(project_ids):
             output.append(await scan_project(decision or decision_unavailable, multica, state, project_id,
                                              args.run_id, args.limit,
                                              native_sender={"kind": "member", "id": args.multica_member_id}))
@@ -676,7 +694,9 @@ def main(argv=None):
     parser.add_argument("--multica-url", required=True, help="Exact Multica Backend MCP endpoint")
     parser.add_argument("--multica-member-id", required=True, help="The authorized Multica writer's native member ID")
     parser.add_argument("--caller-scope", required=True, help="Registered Decision Service identity of this Dot")
-    parser.add_argument("--project-id", action="append", required=True)
+    projects = parser.add_mutually_exclusive_group(required=True)
+    projects.add_argument("--project-id", action="append")
+    projects.add_argument("--all-assigned-projects", action="store_true")
     parser.add_argument("--state", type=Path, required=True, help="Persistent private SQLite state path")
     parser.add_argument("--run-id", default=None, help="Unique existing scheduled run identifier")
     parser.add_argument("--limit", type=int, choices=range(1, 101), default=50, metavar="1..100")
@@ -693,7 +713,7 @@ def main(argv=None):
                 raise PollError("poll_already_running") from None
             result = asyncio.run(run(args, PollState(args.state, args.caller_scope)))
         print(canonical(result))
-    except (PollError, OSError, ValueError, RuntimeError, ExceptionGroup, sqlite3.Error) as error:
+    except (PollError, OSError, ValueError, KeyError, TypeError, RuntimeError, ExceptionGroup, sqlite3.Error) as error:
         print(canonical({"status": "interrupted",
                          "reason": error.code if isinstance(error, PollError) else "poll_connection_or_state_failed"}),
               file=sys.stderr)
