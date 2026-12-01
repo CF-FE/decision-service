@@ -1,0 +1,111 @@
+# Decision Service v2 部署过程与复核清单
+
+2026-12-02 · 时间均为北京时间。本文记录已合入并验证的发布过程，以及下一次发布可复用的清单。项目决策及范围沿用 [ADR-003 草案](../decisions/003-project-decision-audit-loop.md) 与 [ADR-004 草案](../decisions/004-managed-dot-poll-mcp.md)。涉及实际验收时，分别保留生产原件、隔离测试和待验状态。
+
+## 发布顺序与已核版本
+
+| 顺序 | 发布与依赖 | 已核生产事实 |
+| --- | --- | --- |
+| 1. Multica 原生与网关 | 先核腾讯云服务端、CLI 和 Daemon 兼容，再构建和部署 Vultr 网关。网关需能按工作区、项目、Issue 和原线程核验访问；原生作者、目标和写后未知状态分别取证。 | 腾讯 Multica 前后端为 `v0.13.0`（`35b54a374`）。Multica 仓库 PR #3 合并提交 `f13996f4`，Vultr 运行网关 `0.1.0-45253939224d`，后续主线差异为部署记录。12 月 1 日 15:33 验证运行。 |
+| 2. Decision Service v2 与工作台 | 复用原 OAuth、Caddy 和数据库。先发布登记、审计、反馈与 Web，再为获准工作区启动目录。 | `295e08f` 发布基础 Web 和插件契约，`471283c` 发布工作区目录与默认审计员。Web 后续在 `0f8c1be`、`2ab31d0`、`caeb744` 补全选择、状态和详情更新。 |
+| 3. 反馈恢复与受管轮询 | `7c24281` 修正不完整巡查的 CLI 退出码，再发布受管 MCP。公网发布后才更新原插件。 | 12 月 1 日 22:58:16 切至 `1b8fc4b`，137 项仓库测试通过，保留既有 Web 与历史数据。此版发布时受管写模式为 `disabled`、票据 0。 |
+| 4. 原 Agent Skill、凡人规则及宿主 | 仓库规范与插件部署后，同步原平台 Skill，再按原生身份与已发布规则核对 Mac 正式入口。 | 平台 Skill revision `1 → 2 → 3`。凡人仓库 PR #26 合入 `c5301933`，Mac 正式入口已只读验证。 |
+| 5. 负责人派生登记授权 | 先验任命快照，再于同一受管切换中移交凡人的临时静态 `register`。原云端审计、Web 人评和其他项目权限各沿其配置。 | 12 月 1 日 23:54:42 读回 `88f8df4`，服务健康 200，目录单元成功，定时器启用。原演练意见保留，受管写仍为 `disabled`。生产运行版 `0.1.0-workspace-register-88f8df451b61`。 |
+
+制品均从各自推送后的远端 `main` 固定提交构建。服务 wheel SHA-256，`1b8fc4b` 为 `15dc101efa961e3770302144cfc357dc2b7916e48cce1854aeb01e5a251556da`，`88f8df4` 为 `ace6c6ede5c66fa263cb136fd978960a8341aabca2aff2e2e1ccbc1763042d0b`。后一版发布包的 Python 文件与独立复核源码一致。插件与平台 Skill 此后沿用包含受管工具说明的 `1b8fc4b` 源正文。
+
+[Decision Service v2 主线](https://github.com/CF-FE/decision-service/commit/88f8df451b611bf343f5641fe2fd11158b934a75) · [腾讯 Multica 0.13.0 升级回执](https://github.com/CF-FE/multica-4-dot/blob/f13996f4c81fab6645736598fa0ec081288f7362/docs/tencent-upgrade.md#升级回执) · [Multica 网关部署与 CLOU-129 回执](https://github.com/CF-FE/multica-4-dot/blob/f13996f4c81fab6645736598fa0ec081288f7362/deployment/multica-backend/README.md#2026-12-01-decision-service-v2-网关换版回执)
+
+## 宿主、路由和凭据边界
+
+| 组件 | 路由、状态和权限 |
+| --- | --- |
+| Vultr Decision Service | `decision-service.service` 以独立系统用户启动单个 Uvicorn worker，监听 `127.0.0.1:8768`。`/opt/decision-service/current` 指向版本化发行，账本和 OAuth 状态由 systemd 持久目录保管。Caddy 经现有 HTTPS 入口代理 `/decision-service/health`、`/decision-service/mcp`、`/decision-service/review`、`/decision-service/v1/…` 与 `/decision-service/v2/…`。 |
+| Vultr 目录同步器 | 独立低权限账号运行 `decision-service-workspace-directory.service` 及同名 timer。使用受管目录读取凭据经 EasyTier 核原生 `/api/me`、工作区及两次完整分页，再原子写项目名录和任命快照。刷新周期约 5 分钟。 |
+| 腾讯 Multica 与 Vultr 网关 | Tencent 的 `cloud-work` 提供原生项目、Agent、Issue、评论和 Run。Vultr `multica-backend.service` 通过既有 HTTPS MCP 路由服务云端 Dot，经 EasyTier 读取腾讯实例。原线程读取仍需登记试点项目，回复另需 OAuth 写权限、网关写能力及原生账号权限。最近生产网关回执的原线程项目清单为空，回复写入关闭。 |
+| win-work Hindsight | Win 的原生 Hindsight 保持回环。Vultr 服务账号经 EasyTier 私网访问 Win 独立 reader，使用专用凭据。reader 由 LocalService 运行，只允许获准 bank 的 recall 与按文档 ID 读取。原公网 HTTPS/MCP 继续服务已有客户端。 |
+| 云端 Dot、Web 与 Mac | 云端及本地插件走原 Decision Service GitHub OAuth。Web 用独立项目审阅身份。Mac 负责人凭运行环境注入的原 Agent 凭据登记，原业务、采用、结果和签认由执行者送回原卡或原账。平台挂载和服务端授权分别核对。 |
+
+服务端配置使用 `LoadCredential`。发布资料记录来源、摘要、作用域和结果。本机凭据、Web 登录密钥和原 Agent 令牌沿各自原安全入口管理。上线前按照 [服务部署手册](../deployment.md)、[systemd 单元](../../deploy/decision-service.service) 和 [Caddy 路由模板](../../deploy/caddy-route.example) 对照实际配置。
+
+## 部署操作清单
+
+- [ ] **核源码和制品。** 读回两仓远端 `main`，记录完整 SHA。对服务使用 `rtk proxy sh deploy/build-release.sh /path/to/new-release`，确认 wheel、`requirements.lock.txt`、单元及模板齐全。目标宿主独立 venv 用 `pip install --require-hashes -r requirements.lock.txt` 安装锁定依赖，再 `pip install --no-deps` 安装该 wheel。构建和联调命令见 [MCP 与部署](../development.md#mcp-与部署)。网关按 [构建与移交](https://github.com/CF-FE/multica-4-dot/blob/f13996f4c81fab6645736598fa0ec081288f7362/deployment/multica-backend/README.md#第-2-屏--构建并移交无凭据发布目录) 完成。
+- [ ] **备份并排空。** 备份原发行指针、受管配置和同一时点的 SQLite，检查恢复副本的完整性。确认 `processing` 推理和待处理反馈已排空，记下历史回执、审阅意见、待签收票据及服务实际身份。构建目录和持久数据库分别管理。复用 [受管服务发布前核对](local-verification.md#受管服务发布前核对) 和 [SQLite 运行边界](../deployment.md#sqlite-运行边界)。
+- [ ] **切换服务与核公网。** 安装候选发行并切换 `current`，重启原单元。用 `readlink -f /opt/decision-service/current`、`systemctl is-active decision-service.service` 和 `curl -fsS http://127.0.0.1:8768/health` 核版本和回环，再从原 HTTPS 地址确认健康、Web 资产摘要、OAuth 握手、旧决定和回执。匿名应为 401，越权项目按合同拒绝。检查新项目登记和近期意见仍可读。正常发布保持 `managed_poll.write_mode=disabled`，生产验收只读预览。
+- [ ] **部署目录和负责人策略。** 先在当前原生查看身份验证两次完整分页和 UUID，再部署 `deploy/decision-service-workspace-directory.sysusers`、`.service`、`.timer`。以 `systemctl list-timers decision-service-workspace-directory.timer` 和 `journalctl -u decision-service-workspace-directory.service` 核自动触发、项目数及快照时间，通过原 OAuth 比对 `list_v2_audit_projects`。首轮写入项目与 Agent 权限之前，按 [工作区自动接入](dot-worker.md#工作区自动接入和项目专属审计员) 和 [负责人成员授权](dot-worker.md#原生-agent-负责人登记授权) 核目录来源、时点及排除项目。
+- [ ] **部署 Hindsight 私网并验收路由。** 验证 Win 专用 Python 运行目录、受限任务恢复、EasyTier 两端 ACL 和 Win 防火墙实际接口。先用临时配置，在 Vultr 服务运行身份及原 45 秒预算下串行查两个 bank、精确读回一个现有文档，再切 `hindsight_base_url`、`hindsight_api_mode=native` 和独立凭据来源。确认公网连接可用。安装、参数和卸载见 [私网 reader 手册](hindsight-private-reader.md#安装与切换)。该手册开篇的“候选”描述是切换前状态，生产验收结论见下节。
+- [ ] **分别更新平台 Skill 和两端插件。** 平台按 [管理员挂载技能](https://github.com/CF-FE/multica-4-dot/blob/f13996f4c81fab6645736598fa0ec081288f7362/skills/multica-backend/references/access.md#管理员挂载技能) 开始读 `skill get … --with-content`，比较原来源、正文、文件和 Agent。先写变更的引用文件，读回新 revision，再更新正文。用 `agent skills list` 比较上线前后每个 Agent 的挂载和启用。待匹配服务上线后，从同一已发布源码构建本地 marketplace 包和云端 overlay，分别沿原安装 ID 和原云端 release/App 更新。具体命令见 [插件安装手册](../plugin-installation.md)。
+- [ ] **上线项目规则并核真实入口。** 从原卡核项目、场景及原负责人。在规则仓库预览缺证、旧版或不合规和合规三种输入，确认生效分支与提交。Mac 按实际入口的绑定和宿主版本验证本地冻结、原身份和隔离回传。正式试跑用获准的新业务问题，采集原卡、登记、采用、结果及具名验收。执行端入口与恢复步骤见 [仓库 Skill](../../skill/decision-service/SKILL.md) 和 [登记合同](registration-contract.md)。
+- [ ] **核原计划及样本范围。** 从工作和休息两条原计划的原生输出分别确认触发方式、时间、原 OAuth、查全标记和真实平台引用。先做 P0 分页只读。只有后续显式开启 P1 pilot 才允许原计划对获准意见签收，发布探测只用 `preview` 或已有获准票的 `status`。[受管巡查验收和反例](dot-mcp-poll-feasibility.md#里程碑与反证)
+
+## 生产读回与隔离覆盖
+
+### 工作区目录、审计员和负责人
+
+当前工作区 UUID 为 `e25be43b-82b6-419d-9085-bb5c5700b1af`。云端原 OAuth `decision-service-smoke` 是工作区默认审计身份，项目既有显式审计员优先。新指定的项目专属 Bot 使用独立 v2-only 凭据，按项目写入 `workspace_audit.overrides`。撤权后保留旧审计和签收，需换接收者时由获准复核人按同一审计 ID 办理 `reassign`。12 月 1 日普通目录从 3 项增至 4 项，23:35:35 自动刷新后临时项目可读。23:36:58 归档，23:40:41 自动刷新恢复 3 项，该项目的登记和审计查询均返回 `forbidden_scope`。原有项目路由保持一致。
+
+负责人登记是独立权限。依据原生 `lead_type=agent`、项目 `lead_id` 和唯一 `multica-agent-<UUID>` 身份派生 v2 `register`。凡人项目显式纳入。已存在的「Multica 运行时验证」和「协作路由隔离验证」持续排除。其余新项目按原生创建时间严格晚于切换边界 `2026-12-01T23:54:38.213819+08:00` 纳入。任命快照有效期 600 秒，过期、读取失败或两份目录不一致时暂停派生登记。原有独立人工权限沿配置办理。此授权只提供项目登记动作，规则仓库同意、Agent 独立凭据、实际运行器及 Web 审阅仍逐项核查。
+
+负责人换任用演练项目 `4d681ef7-932e-4308-ac50-547a7b88929c` 验证。12 月 1 日 23:59:44 定时快照认 A，A 的无落库登记探针穿过权限层后因修订冲突返回 409，B 为 403。12 月 2 日 00:04:54 定时快照认 B，B 为 409，A 为 403。两次均没有业务登记。12 月 2 日 00:10:02 定时快照确认已取消任命，A 与 B 的登记均返回 403，云端审计身份读回登记仍为空。该演练项目的归档和目录摘除回执继续待核。切换及回退路径见 [负责人登记授权](dot-worker.md#原生-agent-负责人登记授权)。
+
+### Hindsight、Web、插件及 Agent 挂载
+
+- **Hindsight。** 私网 reader 运行代码为 `4ef8bf2`。修正 Windows 防火墙接口绑定后，12 月 1 日 19:17 在运行服务身份完成复验。私网端点为 `http://10.207.56.2:18888`，`fanren-work` 召回 44 条耗时 5.445 秒，`multica-4-dot` 召回 41 条耗时 4.075 秒。精确读取的 3401 字节文档 SHA-256 为 `ea067bff7443f9505c3fd2803b125b7c89fa90c4e28b800f843a9c394f44df85`。公网健康、原插件读取、Web 项目范围和目录 timer 均已复验。之前公网/网关路由复验遇约 45 秒超时，结果仅作切换对照。
+- **Web。** [项目复核工作台](https://unbalance-presoak-pledge.ngrok-free.dev/decision-service/review) 输入原项目审阅身份，筛选项目、场景及样本后可单条或批量复核。详情保留所见修订、状态和异议。生产读取确认运行时验证项目有 6 笔演练、0 笔自然登记，可按原件追溯。跨页选中、重复提交和改版冲突另有隔离浏览器及 API 验证，生产意见由获准审阅者实际提交。[本地浏览器联验](local-verification.md#浏览器联验) · [审计合同](audit-contract.md)
+- **两种插件。** 原本地 `decision-service@cf-fe-decision-local` 已升至 `0.1.4`，原云端 `Decision Service Cloud` 升至 `1.0.5`，原 App ID `asdk_app_6af145ddda7481918e29421acb333e2c`、云端 release `pluginrel_6b0ee11fa9308191bf36729d940a7810`。两端从 `1b8fc4b` 打包，Skill SHA-256 `a620eb1e957f45ae1f75f6dba0703bca55584bb621ecfd73e5c186a286e1cac2`。本地原 OAuth 新握手发现 12 工具，受管预览读回 3 项目、6 审计事项、0 到期反馈，旧 v1 和越权拒绝通过。公子已确认原云端连接刷新后可见 12 项。旧会话快照的 11 项只作发布前对照。[原云端插件](https://chatgpt.com/plugins/plugin_asdk_app_6af145ddda7481918e29421acb333e2c) · [插件安装手册](../plugin-installation.md)
+- **Multica 平台 Skill。** 工作区原 ID `bc3c9391-77a7-4010-86f9-9bf199c9c1f7`。顺序写 `SOURCE.json` 后 revision 2、正文后 revision 3，平台更新读回为 12 月 1 日 23:35:27。源指针、正文和摘要匹配 `1b8fc4b`。核 23 个原 Agent，11 个原挂载保持启用（在用 10、已归档 1），Mike 和凡人负责人的原生 Agent 接口均读回。实际新 Agent Run 的加载证据按运行现场另取。
+
+### 凡人入口、原卡及反馈恢复
+
+原 `fanren-work` 项目是 `be3d81b3-9bbd-4b58-98f6-6180911cea96`，负责人 Agent 是 `24b84d8a-54b6-4a42-8bf1-221ee61930cd`。规则 [PR #26](https://github.com/CF-FE/fanren-work/pull/26) 固定到 `c5301933f168c604570284dc9d6bbde2f4872632`。Mac 的实际入口是 `~/.config/decision-service/fanren-cover/run`，v2 wheel 使用 `1b8fc4b` 制品；[仓库 Skill 的维护与预览](../../skill/decision-service/SKILL.md) 说明运行条件。12 月 1 日 23:47:16 的正式绑定已经验证 `cover.internal_review` 离线预览返回 `needs_evidence`、没有生产 checkpoint 或写入。真实登记由原身份沿自然新卡完成。静态登记资格已在后续发布切换到原生负责人派生。
+
+- **既有原卡反馈。** CLOU-102、116、117 的采用和结果六个 v1 事件曾只收到一笔，后沿原检查点和原事件号补齐五笔。按原调用方先查账，明确缺项才补报；回包不明保留未知。Mac 负责人原入口在 `77d58ac` 增加有界自动等待和对账，模拟服务已写而回包丢失时只写一次。v2 继续按原登记、事件号和修订恢复，结果可先于采用，原件匹配不唯一则持续待核。[原卡恢复回执](stack-and-deployment.md#凡人原卡核证) · [Mac 检查点与反馈实现](https://github.com/CF-FE/multica-4-dot/blob/f13996f4c81fab6645736598fa0ec081288f7362/docs/decision-recall-loop.md#2026-12-01凡人三张原卡的反馈补传)
+- **真实演练与隔离。** CLOU-129 用真实原生线程演练唯一投递、丢回包恢复与具名签收。CLOU-130 用凡人资产完成一笔限定内部装配的演练和隔离追收。CLOU-131 至 136 在「Multica 运行时验证」以 `exercise` 登记，实际采用、结果各有六条原回执。自然样本仍为 0。另在隔离环境用 `natural` 验补证和同单元归并、隔离失败与同号重放，计数留在隔离库。[六卡证据](fanren-exercise-acceptance-20261201.md) · [原卡演练 CLOU-129](http://10.207.56.3:3000/cloud-work/issues/01a23082-1557-7057-9e59-a701fcb5b93a)
+
+### Dot 原计划、受管签收和后续验证
+
+| 原计划 | 原计划 ID、配置版本 | 现场证据 |
+| --- | --- | --- |
+| 休息，每 30 分钟 | `6ae9569ea2648191b76ffd002538069a`、`0bd573b4dd9c` | P0 标称 12 月 1 日 23:00，原 Dot 回报 22:50:03 定时触发。原生通知 `Sentinel_4a379f4043748191aa2df9dc4f304690`。发生在受管 MCP 22:58:16 发布前。 |
+| 工作，每 15 分钟 | `6ae9569d7e708191aa76e68dd4a92d16`、`ea43c8e0c7f4` | 12 月 1 日手动「立即运行」，23:26:23 通知，23:26:27 实际开始。通知标识 `automation-prompt:6ae9569d7e708191aa76e68dd4a92d16:2026-12-01T15:26:23.910582+00:00`。12 月 2 日 08:00 原自动计划保留，回执待取。 |
+
+两轮均用原云端 OAuth 读回 3 项目和运行时验证项目的 3 页（2＋2＋2），共 6 个审计、7 条待签收意见，末页无下一游标。通知标识保留原值，两轮均未取得独立平台 Run ID。手动轮用于核对原工作计划的工具可达性，定时触发按其原生证据单独验收。P0 不签收或写巡查回执。
+
+P1 由原工作与休息计划后续真正定时运行。服务维护方只在授权窗口用 `managed_poll.write_mode=pilot` 配置运行时验证项目和原快照六个 `audit_id`、`opinion_id`、`registration_revision`，使用显式 `targets`。CLOU-132 新增的第七条意见 `1c2c217c-5d42-43e2-aae7-bfc6ef3065d9` 继续待签。首轮预期新增 6，另一时段以独立 `poll_id` 复核同一六条、原签收 6、新增 0。服务票 `poll_id` 在执行前保存，丢回包先查 `status`，续办沿原号。原平台计划、实际触发引用与服务票分别留证。两轮正式写入均待现场验证。
+
+P1 六个固定目标来自原云端 OAuth 只读核对，使用意见所见的登记修订。
+
+| 原演练卡 | 审计 ID | 意见 ID | 登记修订 |
+| --- | --- | --- | --- |
+| CLOU-132 | `50a2bd42-e310-4b26-9981-e97cb9daa574` | `6bc7f98a-f498-427e-a66b-9a63e68a9cfe` | 6 |
+| CLOU-133 | `d84a0226-4af2-4b44-b051-6e6372cad9e6` | `b2bfb27d-fc73-40f9-bd6e-1df6cd909dc3` | 7 |
+| CLOU-134 | `3a769cac-43fb-468c-9a36-a405b8a0e810` | `f318f78d-0841-4b8b-a1e9-b9939dbf6b63` | 7 |
+| CLOU-131 | `cd898332-8a6c-480d-a422-4f799e1630cf` | `640d1b40-016f-4f35-b53f-023061cea949` | 7 |
+| CLOU-135 | `24831412-612f-42c1-a179-a247be011ac7` | `bc1f4702-1203-4265-be6c-c80d561803b2` | 7 |
+| CLOU-136 | `d2d91481-2add-4cef-a2d6-fde8fd6e0e47` | `fb336918-974d-4aae-bb8c-2e1bebd09920` | 7 |
+
+受管工具的 `complete` 只覆盖指定意见签收。CLI 完整巡查可取得反馈欠项、Multica 原卡和完整报告，需受管宿主、两份角色凭据、共享持久 SQLite/锁和真实调度 Run ID；现有生产 VPS 已安装 CLI，现有 G8 计划暂无这条完整 CLI 绑定的可核回执。分页未完或报告未确认时 CLI 退 1，正常空扫描可退 0。旧报告补传沿原 Run ID，结束的不完整扫描由新一轮使用新号。完整自动巡查另按 [Dot worker](dot-worker.md) 验收。
+
+## 旧入口收敛与清理回执
+
+切换后的新业务按 [迁移与切换规则](migration-and-cutover.md#上线与旧入口收敛) 使用新路由。已冻结的旧决定、未完 Run 和待传回执由原身份从原号恢复。先读回各工作区生效入口与 Agent 挂载，发现还在使用的旧入口时记录当前调用方、在途量、权属和接续路径，再由对应负责人办理收敛。
+
+| 范围 | 当前状态与后续补录 |
+| --- | --- |
+| Multica 原生工作流、触发和项目入口 | 已分派原生工作流负责人。待读回生效工作流、仍需 v1 收尾的原卡和没有副作用的切换验证，再记录具体移除项。 |
+| 平台 Skill、Agent 挂载及运行启动路径 | 已分派平台与运行路径负责人。平台新 Skill 已同步，旧启动路径、原挂载和兼容调用的清理待该负责人提交逐项回执。 |
+
+续补时记录工作区、对象 ID 或提交、旧新路径、执行时点、在途对账和回退依据。仅有分工或仓库改动时保留待核。
+
+## 回退与下一轮负责人
+
+| 触发条件 | 回退动作和复核 |
+| --- | --- |
+| 服务或 Web 启动、权限或旧回执回归失败 | 服务维护人先停新增受影响写入，排空在途，切回上一验证通过的 `current` 和该版生效配置，复验回环、公网、原有 MCP 与 Web。已有 SQLite 使用兼容的服务版本，若必须恢复数据库，先隔离恢复副本并与切换后回执对账。 |
+| 目录错误、登记误授或负责人未撤权 | 服务维护人在同一受管锁内暂停或撤下 `workspace_registration`，按先前确认的范围恢复临时授权，必要时回退目录单元。重新比较项目、原生 lead 和程序主体。项目规则切换按登记时点决定归属，在途仍沿原 ID 收尾。[迁移与回退](migration-and-cutover.md#回退与切换验收) |
+| Hindsight 读回失败、误授权或网络异常 | 服务维护人恢复切换前的三项配置及原凭据，核公网和原路径，再由 Win/网络维护人按原 ACL 与安装器范围处理 reader。回退独立 reader 不改上游 Hindsight 原运行目录。 |
+| 网关、平台 Skill 或插件回归 | 网关维护人暂停受影响项目新写，沿原交接 ID 查证，按网关手册切上一版。Skill 用当前 revision 按原 ID 恢复已核正文及引用文件，再核 Agent。插件维护人沿同一原安装入口回到兼容发布，验证 OAuth 与旧工具，保留 App 绑定和受众。 |
+| P1 出现越界、重复或缺可信触发证据 | 服务维护人先将受管写恢复 `disabled`，G8 保留旧票及原输出供对账。回查原 `poll_id` 和实际意见，核第七条及其他意见未被改变。完整巡查失败按 CLI 的原号恢复合同办理。 |
+
+**待验与承接人。** 云端 G8 回传 12 月 2 日 08:00 原工作计划的定时只读结果；主会话独立核验 P1 六条签收和跨时段复核，服务维护方管理 pilot 开关。负责人演练项目的归档与目录撤权由现场 QA 读回。原卡完整追收与写入需由网关维护方、原云端 Dot 和具名接收者在获准项目验收。凡人负责人和现有独立审核角色用首笔真实自然新卡核登记、采用、结果及后续自然复验，保留 v1 历史和演练分母口径。P0、手动探测、CLOU-129/130 和六张演练分别使用原回执，不代替自然样本。
