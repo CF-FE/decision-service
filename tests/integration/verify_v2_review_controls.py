@@ -144,7 +144,8 @@ def verify(browser, expect, root, screenshots=None):
         dialog.get_by_role("button", name="保存意见").click()
         expect(dialog).to_be_hidden()
         expect(detail.get_by_text("未填写", exact=True)).to_be_visible()
-        expect(detail.get_by_text("待指派", exact=True).first).to_be_visible()
+        expect(page.locator('#rows [data-record="case-00"] [data-review-status]')).to_have_text("已认可")
+        expect(detail.locator("#my-registration-review")).to_contain_text("已认可")
         assert len(requests) == 2 and requests[0] == requests[1]
         assert requests[0]["reason"] == "" and "claim" not in requests[0]
         [stored] = audits(registration_id="case-00")
@@ -152,7 +153,6 @@ def verify(browser, expect, root, screenshots=None):
         assert stored["seen_revision"] == 1 and stored["assigned_to"] is None
         page.unroute(re.compile(r"/audits(?:\?.*)?$"), lose_first_reply)
 
-        detail.get_by_role("button", name="查看当时登记版本").click()
         area = open_opinion("不认可", True)
         dialog.get_by_role("button", name="保存意见").click()
         expect(dialog).to_be_visible()
@@ -163,10 +163,11 @@ def verify(browser, expect, root, screenshots=None):
         area.fill("同版图需要复看")
         dialog.get_by_role("button", name="保存意见").click()
         expect(detail.get_by_text("同版图需要复看", exact=True)).to_be_visible()
-        detail.get_by_role("button", name="查看当时登记版本").click()
+        expect(page.locator('#rows [data-record="case-00"] [data-review-status]')).to_have_text("不认可")
         open_opinion("认可", False).fill("保留内部装配范围")
         dialog.get_by_role("button", name="保存意见").click()
         expect(detail.get_by_text("保留内部装配范围", exact=True)).to_be_visible()
+        expect(page.locator('#rows [data-record="case-00"] [data-review-status]')).to_have_text("已认可")
         [stored] = audits(registration_id="case-00")
         assert [(item["opinion"], item["reason"]) for item in stored["opinions"]] == [
             ("approve", ""), ("disapprove", "同版图需要复看"), ("approve", "保留内部装配范围"),
@@ -255,6 +256,34 @@ def verify(browser, expect, root, screenshots=None):
         expect(page.locator("#batch-result summary")).to_contain_text("本次认可 32 条")
         assert audits(registration_id="historical")[0]["seen_revision"] == 2
         assert len(audits(registration_id="case-32")[0]["opinions"]) == 1
+
+        status = registration_form.get_by_label("复核状态")
+        status.select_option("approve")
+        registration_form.get_by_role("button", name="筛选").click()
+        expect(page.locator("#batch-total")).to_have_text("（35 条）")
+        page.locator('#rows [data-record="case-00"]').click()
+        open_opinion("不认可", True).fill("筛选内的异议")
+        dialog.get_by_role("button", name="保存意见").click()
+        expect(page.locator('#rows [data-record="case-00"]')).to_have_count(0)
+        expect(page.locator("#batch-total")).to_have_text("（34 条）")
+        expect(detail.locator("#my-registration-review")).to_contain_text("筛选内的异议")
+        status.select_option("disapprove")
+        registration_form.get_by_role("button", name="筛选").click()
+        expect(page.locator("#rows [data-record]")).to_have_count(1)
+        expect(page.locator('#rows [data-record="case-00"] [data-review-status]')).to_have_text("不认可")
+        expect(page.locator("#batch-total")).to_have_text("（1 条）")
+        page.locator('#rows [data-record="case-00"]').click()
+        expect(detail.locator("#my-registration-review")).to_contain_text("筛选内的异议")
+        all_rows.check()
+        batch_button.click()
+        expect(page.locator("#batch-result summary")).to_contain_text("本次认可 1 条")
+        expect(page.locator("#rows [data-record]")).to_have_count(0)
+        expect(page.locator("#batch-total")).to_have_text("（0 条）")
+        expect(detail.locator("#my-registration-review")).to_contain_text("已认可")
+        expect(detail.locator("#my-registration-review")).to_contain_text("未填写")
+        status.select_option("")
+        registration_form.get_by_role("button", name="筛选").click()
+        expect(page.locator("#batch-total")).to_have_text("（35 条）")
 
         expect(batch_button).to_be_hidden()
         expect(all_rows).not_to_be_checked()

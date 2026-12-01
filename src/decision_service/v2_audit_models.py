@@ -54,6 +54,7 @@ class ApprovalBatch(Payload):
     snapshot: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
     items: Annotated[list[ApprovalTarget], Field(min_length=1)]
     selected: Annotated[list[ApprovalTarget], Field(min_length=1)] | None = None
+    operation_id: Ref | None = None
 
     @model_validator(mode="after")
     def explicit_selection(self):

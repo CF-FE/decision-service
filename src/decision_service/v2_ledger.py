@@ -14,6 +14,7 @@ from .storage import canonical
 from .v2_auth import require_audit_read, require_project
 from .v2_cases import verify_case_reference
 from .v2_metrics import summarize
+from .v2_review_opinions import ReviewOpinion, latest_review_opinions
 
 Kind = Literal["application", "result"]
 RegistrationID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$")]
@@ -287,18 +288,19 @@ class V2Ledger:
         @app.get(path)
         def registrations(project_id: str, caller: Auth, scene_id: str | None = None,
                           scene_query: str | None = None,
+                          review_status: ReviewOpinion | None = None,
                           feedback_missing: bool | None = None,
                           limit: Annotated[int, Query(ge=1, le=100)] = 50,
                           cursor: RegistrationID | None = None,
                           sample_kind: Literal["natural", "exercise"] | None = None):
             return self.list_registrations(caller, project_id, scene_id=scene_id, limit=limit,
                                            cursor=cursor, feedback_missing=feedback_missing,
-                                           sample_kind=sample_kind, scene_query=scene_query)
+                                           sample_kind=sample_kind, scene_query=scene_query, review_status=review_status)
 
         @app.get(path + "/{registration_id}")
         def registration(project_id: str, registration_id: RegistrationID, caller: Auth,
                          revision: Annotated[int, Query(gt=0, le=2**63 - 1)] | None = None):
-            return self.get_registration(caller, project_id, registration_id, revision=revision)
+            return self.get_registration(caller, project_id, registration_id, revision=revision, include_review=True)
 
         @app.get("/v2/projects/{project_id}/metrics")
         def metrics(project_id: str, caller: Auth, start: Timestamp, end: Timestamp,
@@ -502,21 +504,40 @@ class V2Ledger:
     def _require_read(self, caller, project_id):
         require_audit_read(caller, project_id, self.settings)
 
-    def get_registration(self, caller, project_id, registration_id, *, revision=None):
+    def get_registration(self, caller, project_id, registration_id, *, revision=None, include_review=False):
         self._require_read(caller, project_id)
         with self.store.transaction() as conn:
             row = self._registration_row(conn, project_id, registration_id, revision=revision)
             if row is None:
                 raise APIError("not_found")
-            return self._project(conn, row, now(), caller)
+            item = self._project(conn, row, now(), caller)
+            if include_review:
+                self._add_review_opinions(conn, caller, project_id, [item], detail=True)
+            return item
+
+    @staticmethod
+    def _add_review_opinions(conn, caller, project_id, items, *, detail=False, opinions=None):
+        if "review" not in caller.v2_grants.get(project_id, ()):
+            return
+        if opinions is None:
+            targets = [{"registration_id": item["registration_id"], "revision": item["revision"]} for item in items]
+            opinions = latest_review_opinions(conn, project_id, caller.caller_scope, targets)
+        for item in items:
+            latest = opinions.get(item["registration_id"])
+            item["review_opinion"] = latest["opinion"] if latest else None
+            if detail:
+                item["review_reason"] = latest["reason"] if latest else None
 
     def list_registrations(self, caller, project_id, *, scene_id=None, limit=50, cursor=None,
-                           feedback_missing=None, sample_kind=None, scene_query=None):
+                           feedback_missing=None, sample_kind=None, scene_query=None, review_status=None):
         self._require_read(caller, project_id)
+        if review_status is not None:
+            require_project(caller, project_id, "review")
         if not 1 <= limit <= 100:
             raise APIError("invalid_request")
         as_of = now()
         with self.store.transaction() as conn:
+            opinions = latest_review_opinions(conn, project_id, caller.caller_scope) if review_status else None
             after = ("", "")
             if cursor is not None:
                 anchor = conn.execute("""
@@ -530,25 +551,33 @@ class V2Ledger:
             for item in self._matching_registrations(
                 conn, caller, project_id, as_of, scene_id=scene_id, scene_query=scene_query,
                 sample_kind=sample_kind, feedback_missing=feedback_missing, after=after,
+                review_status=review_status, opinions=opinions,
             ):
                 if len(items) == limit:
                     next_cursor = items[-1]["registration_id"]
                     break
                 items.append(item)
+            self._add_review_opinions(conn, caller, project_id, items, opinions=opinions)
         return {"items": items, "next_cursor": next_cursor, "as_of": as_of}
 
-    def approval_targets(self, caller, project_id, *, scene_query=None, sample_kind=None, feedback_missing=None):
+    def approval_targets(self, caller, project_id, *, scene_query=None, sample_kind=None, feedback_missing=None,
+                         review_status=None):
         self._require_read(caller, project_id)
+        if review_status is not None:
+            require_project(caller, project_id, "review")
         with self.store.transaction() as conn:
+            opinions = latest_review_opinions(conn, project_id, caller.caller_scope) if review_status else None
             return [{"registration_id": item["registration_id"], "revision": item["revision"]}
                     for item in self._matching_registrations(conn, caller, project_id, now(), scene_query=scene_query,
-                                                           sample_kind=sample_kind, feedback_missing=feedback_missing)]
+                                                           sample_kind=sample_kind, feedback_missing=feedback_missing,
+                                                           review_status=review_status, opinions=opinions)]
 
     def _matching_registrations(self, conn, caller, project_id, as_of, *, scene_id=None, scene_query=None,
-                                sample_kind=None, feedback_missing=None, after=("", "")):
+                                sample_kind=None, feedback_missing=None, after=("", ""),
+                                review_status=None, opinions=None):
         scene_query = (scene_query or "").strip()
         rows = conn.execute("""
-            SELECT r.project_id, r.owner_scope, v.received_at, v.body
+            SELECT r.project_id, r.registration_id, r.owner_scope, v.received_at, v.body
             FROM v2_registrations r
             JOIN v2_registration_revisions v
               ON (v.project_id, v.registration_id, v.revision) =
@@ -560,6 +589,10 @@ class V2Ledger:
             ORDER BY r.registered_at, r.registration_id
         """, (project_id, scene_id, scene_id, scene_query, scene_query, sample_kind, sample_kind, *after))
         for row in rows:
+            if review_status:
+                opinion = opinions.get(row["registration_id"])
+                if opinion is None or opinion["opinion"] != review_status:
+                    continue
             item = self._project(conn, row, as_of, caller)
             if feedback_missing is None or feedback_missing == any(event["due"] for event in item["outstanding_events"]):
                 yield item

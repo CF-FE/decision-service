@@ -16,6 +16,7 @@ from .storage import canonical, digest
 from .v2_audit_models import ADVANCE_MODELS, ApprovalBatch, AuditAdvance, AuditOpen, Thread
 from .v2_auth import require_audit_read, require_project
 from .v2_ledger import now
+from .v2_review_opinions import ReviewOpinion, latest_review_opinions
 
 
 _REVIEW = {"priority_claim", "final_opinion", "final_resolve", "reassign"}
@@ -105,10 +106,12 @@ class V2Audit:
         @app.get(approvals)
         def approval_preview(project_id: str, caller: Annotated[Caller, Depends(authenticate)],
                              sample_kind: Literal["natural", "exercise"] | None = None,
-                             scene_query: str | None = None, feedback_missing: bool | None = None):
+                             scene_query: str | None = None, feedback_missing: bool | None = None,
+                             review_status: ReviewOpinion | None = None):
             require_project(caller, project_id, "review")
             items = self.ledger.approval_targets(caller, project_id, sample_kind=sample_kind,
-                                                 scene_query=scene_query, feedback_missing=feedback_missing)
+                                                 scene_query=scene_query, feedback_missing=feedback_missing,
+                                                 review_status=review_status)
             return {"items": items, "snapshot": self._approval_signature(caller, project_id, items)}
 
         @app.post(approvals)
@@ -216,11 +219,11 @@ class V2Audit:
         return json.loads(row["response"])
 
     @staticmethod
-    def _remember(conn, audit, actor, operation_id, request_digest):
+    def _remember(conn, project_id, actor, operation_id, request_digest, response):
         conn.execute("""
             INSERT INTO v2_audit_operations (project_id, actor, operation_id, request_digest, response)
             VALUES (?, ?, ?, ?, ?)
-        """, (audit["project_id"], actor, operation_id, request_digest, canonical(audit)))
+        """, (project_id, actor, operation_id, request_digest, canonical(response)))
 
     @staticmethod
     def _save(conn, audit, operation_id, action, actor, timestamp, data):
@@ -255,7 +258,13 @@ class V2Audit:
                 or any(signed.get(item["registration_id"]) != item["revision"] for item in targets)):
             raise APIError("invalid_request")
         results = []
+        actor = caller.caller_scope
+        request_op = ("batch-request-" + _digest(batch["operation_id"])) if batch["operation_id"] else None
+        request_digest = _digest(["approve_batch", batch])
         with self.store.transaction(write=True) as conn:
+            replay = (request_op is not None
+                      and self._previous(conn, project_id, actor, request_op, request_digest) is not None)
+            opinions = latest_review_opinions(conn, project_id, actor, targets)
             for item in targets:
                 registration_id, revision = item["registration_id"], item["revision"]
                 latest = self.ledger._registration_row(conn, project_id, registration_id)
@@ -265,26 +274,29 @@ class V2Audit:
                 if latest["revision"] != revision:
                     results.append({**item, "status": "changed", "current_revision": latest["revision"]})
                     continue
-                approved = conn.execute("""
-                    SELECT a.id, json_extract(o.value, '$.opinion_id') AS opinion_id
-                    FROM v2_audits a, json_each(a.record, '$.opinions') o
-                    WHERE a.project_id = ? AND a.registration_id = ?
-                      AND json_extract(o.value, '$.seen_revision') = ?
-                      AND json_extract(o.value, '$.author') = ?
-                      AND json_extract(o.value, '$.opinion') = 'approve'
-                    ORDER BY a.rowid, o.key LIMIT 1
-                """, (project_id, registration_id, revision, caller.caller_scope)).fetchone()
-                if approved:
-                    results.append({**item, "status": "already_approved", "audit_id": approved["id"],
-                                    "opinion_id": approved["opinion_id"]})
+                opinion = opinions.get(registration_id)
+                if opinion and opinion["opinion"] == "approve":
+                    results.append({**item, "status": "already_approved", "audit_id": opinion["audit_id"],
+                                    "opinion_id": opinion["opinion_id"], "review_opinion": "approve"})
                     continue
-                operation = "batch-approve-" + _digest([project_id, registration_id, revision])
+                # A legacy request has no identity to distinguish a fresh click
+                # from a lost-response retry after an earlier approval.
+                legacy_resend_possible = request_op is None and opinion and opinion["has_approval"]
+                if replay or legacy_resend_possible:
+                    results.append({**item, "status": "superseded",
+                                    "review_opinion": opinion["opinion"] if opinion else None})
+                    continue
+                operation = "batch-approval-" + _digest([
+                    project_id, registration_id, revision, request_op or (opinion["opinion_id"] if opinion else None),
+                ])
                 audit = self._open_audit(conn, caller, project_id, {
                     "operation_id": operation, "registration_id": registration_id, "seen_revision": revision,
                     "claim": None, "source": "human", "opinion": "approve", "reason": "",
                 })
                 results.append({**item, "status": "approved", "audit_id": audit["audit_id"],
-                                "opinion_id": audit["opinions"][-1]["opinion_id"]})
+                                "opinion_id": audit["opinions"][-1]["opinion_id"], "review_opinion": "approve"})
+            if request_op and not replay:
+                self._remember(conn, project_id, actor, request_op, request_digest, {})
         return {"items": results}
 
     def open_audit(self, caller, project_id, body):
@@ -339,7 +351,7 @@ class V2Audit:
         else:
             audit = json.loads(row["record"])
             if not human:
-                self._remember(conn, audit, actor, operation_id, request_digest)
+                self._remember(conn, project_id, actor, operation_id, request_digest, audit)
                 return audit
         event = {"source": data["source"], "reason": data["reason"], "seen_revision": seen_revision, "claim": claim}
         if human:
@@ -350,7 +362,7 @@ class V2Audit:
             event["opinion_id"] = opinion["opinion_id"]
             event["opinion"] = data["opinion"]
         self._save(conn, audit, operation_id, "open", actor, timestamp, event)
-        self._remember(conn, audit, actor, operation_id, request_digest)
+        self._remember(conn, project_id, actor, operation_id, request_digest, audit)
         return audit
 
     def advance_audit(self, caller, project_id, audit_id, body):
@@ -388,7 +400,7 @@ class V2Audit:
                 if action == "reassign":
                     event = {**data, "previous_assignee": previous_assignee, "assignee": audit["assigned_to"]}
                 self._save(conn, audit, operation_id, action, actor, timestamp, event)
-            self._remember(conn, audit, actor, operation_id, request_digest)
+            self._remember(conn, project_id, actor, operation_id, request_digest, audit)
             return self._view(audit, caller)
 
     @staticmethod

@@ -100,6 +100,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .record strong { font-size: 15px; font-weight: 660; overflow-wrap: anywhere; }
 .record .record-code { display: block; font-size: 12px; }
 .record-end { display: grid; justify-items: end; gap: 4px; color: var(--quiet-ink); font-size: 12px; }
+.record-state { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.review-reason { white-space: pre-wrap; }
 .record-code { font-family: var(--record-font); color: var(--quiet-ink); overflow-wrap: anywhere; }
 .pager:has(button:not([hidden])) { padding: 12px 16px; border-top: 1px solid var(--line); }
 .chip { display: inline-flex; justify-content: center; border-radius: 4px; padding: 3px 7px; background: var(--wash); color: var(--secondary-ink); font-size: 12px; font-weight: 650; line-height: 1.4; }

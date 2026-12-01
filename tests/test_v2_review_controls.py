@@ -141,6 +141,82 @@ def test_batch_explicit_subset_requires_signed_targets_and_keeps_unchecked_items
         assert audit["registration_id"] == one["registration_id"] and len(audit["opinions"]) == 1
 
 
+def test_my_review_projects_only_latest_ordinary_opinion_for_exact_viewer_and_revision(tmp_path):
+    with client(tmp_path) as http:
+        for item in ("a", "b", "c", "d", "e"):
+            register(http, item, "cover.Internal")
+        register(http, "a", "cover.Internal", project="q")
+        headers = auth("reviewer")
+        for item in ("a", "b", "d"):
+            opinion(http, item, "approve", "最初认可 " + item, op="approve-" + item).raise_for_status()
+        register(http, "d", "cover.Internal", revision=2)
+        http.post(AUDITS, headers=headers, json={
+            "operation_id": "disagree-a", "registration_id": "a", "seen_revision": 1,
+            "source": "human", "opinion": "disapprove", "reason": "我的异议\n保留第二行",
+            "claim": {"step": "cover-check", "statement": "单独核对封面", "scope": "封面",
+                      "evidence_refs": ["fixture-other-claim"]},
+        }).raise_for_status()
+        other = http.post(AUDITS, headers=auth("other-reviewer"), json={
+            "operation_id": "foreign-position", "registration_id": "c", "seen_revision": 1,
+            "source": "human", "opinion": "approve", "reason": "其他审阅人的理由",
+        })
+        other.raise_for_status()
+        opinion(http, "e", "approve", "认可补充", op="approve-e").raise_for_status()
+
+        filters = {"scene_query": " cover ", "sample_kind": "exercise", "feedback_missing": False}
+        everything = http.get(REG, headers=headers, params=filters).raise_for_status().json()["items"]
+        assert {r["registration_id"]: r["review_opinion"] for r in everything} == {
+            "a": "disapprove", "b": "approve", "c": None, "d": None, "e": "approve",
+        }
+        assert all("review_reason" not in r for r in everything)
+        for status, ids in (("approve", ["b", "e"]), ("disapprove", ["a"])):
+            params = {**filters, "review_status": status}
+            preview = http.get(BATCH, headers=headers, params=params).raise_for_status().json()["items"]
+            page = http.get(REG, headers=headers, params={**params, "limit": 1}).raise_for_status().json()
+            seen = [page["items"][0]["registration_id"]]
+            if page["next_cursor"]:
+                more = http.get(REG, headers=headers, params={**params, "cursor": page["next_cursor"], "limit": 1})
+                seen.extend(r["registration_id"] for r in more.raise_for_status().json()["items"])
+            assert seen == ids == [r["registration_id"] for r in preview]
+        read = lambda key, **kw: http.get(REG + "/" + key, headers=headers, params=kw).raise_for_status().json()
+        assert read("a")["review_reason"] == "我的异议\n保留第二行"
+        assert read("c")["review_reason"] is None
+        assert read("e")["review_reason"] == "认可补充"
+        assert read("d")["review_opinion"] is None and read("d", revision=1)["review_opinion"] == "approve"
+        for path in (REG, REG + "/a", "/v2/projects/q/registrations/a"):
+            data = http.get(path, headers=auth("producer")).raise_for_status().json()
+            assert "review_opinion" not in data and "review_reason" not in data
+            assert all("review_opinion" not in row for row in data.get("items", []))
+        assert http.get(REG, headers=auth("producer"), params={"review_status": "approve"}).status_code == 403
+
+
+def test_batch_replay_after_newer_dissent_preserves_it_and_new_batch_can_approve(tmp_path):
+    with client(tmp_path) as http:
+        register(http, "cover", "cover.Internal")
+        headers = auth("reviewer")
+        preview = http.get(BATCH, headers=headers).raise_for_status().json()
+        body = {**preview, "selected": preview["items"], "operation_id": "first"}
+        first = http.post(BATCH, headers=headers, json=body).raise_for_status().json()["items"][0]
+        assert first["status"] == "approved"
+        opinion(http, "cover", "disapprove", "后来发现图稿有误", op="later-dissent").raise_for_status()
+        replay = http.post(BATCH, headers=headers, json=body).raise_for_status().json()["items"][0]
+        assert replay["status"] == "superseded" and replay["review_opinion"] == "disapprove"
+        legacy = http.post(BATCH, headers=headers, json=preview).raise_for_status().json()["items"][0]
+        assert legacy["status"] == "superseded"
+        assert http.get(REG + "/cover", headers=headers).json()["review_reason"] == "后来发现图稿有误"
+        next_body = {**body, "operation_id": "new-deliberate-batch"}
+        fresh = http.post(BATCH, headers=headers, json=next_body).raise_for_status().json()["items"][0]
+        assert fresh["status"] == "approved" and fresh["opinion_id"] != first["opinion_id"]
+        assert http.post(BATCH, headers=headers, json=next_body).json()["items"][0]["opinion_id"] == fresh["opinion_id"]
+        registry = http.get(REG + "/cover", headers=headers).json()
+        assert registry["review_opinion"] == "approve" and registry["review_reason"] == ""
+        audit = http.get(AUDITS + "/" + first["audit_id"], headers=headers).json()
+        assert audit["status"] == "waiting_claim"
+        assert [(o["opinion"], o["reason"]) for o in audit["opinions"]] == [
+            ("approve", ""), ("disapprove", "后来发现图稿有误"), ("approve", ""),
+        ]
+
+
 def test_scene_queries_are_literal_and_filter_before_paging(tmp_path):
     with client(tmp_path) as http:
         for key, scene, kind in (("a", "audio.cut", "natural"), ("b", "Cover.Same_Size中文", "natural"),
