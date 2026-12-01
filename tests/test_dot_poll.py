@@ -1,10 +1,12 @@
 """Exercise the Dot worker with a real Decision MCP and an isolated Multica transport."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from copy import deepcopy
 import json
 from uuid import uuid4
 
+from decision_service import dot_poll
 from decision_service.dot_poll import PollError, PollState, scan_project
 from test_mcp import call
 from test_v2_ledger import PROJECT_ID, auth, example
@@ -115,6 +117,7 @@ def test_worker_recovers_send_and_late_acceptance_after_reopen(tmp_path):
         assert first["work"][1]["status"] == "needs_judgment" and lost_claim
         assert any(name == "list_v2_audits" and args.get("cursor") for name, args in tool_calls)
         assert first["poll"]["multica_pending"] == 1
+        assert dot_poll.scan_confirmed(first)
 
         second = sweep("two")
         assert second["work"][0]["status"] == "ack_pending"
@@ -167,6 +170,119 @@ def test_worker_reports_partial_pages_and_retries_original_unsynced_report(tmp_p
         assert second["last_complete_at"]
         ledger = client.get(f"/v2/projects/{PROJECT_ID}/polls", headers=auth("reader")).raise_for_status().json()
         assert ledger["last_complete"]["run_id"] == "second"
+
+
+def cli_args(tmp_path, run_id, *projects):
+    return ["--decision-url", "http://127.0.0.1/mcp", "--multica-url", "http://127.0.0.1/multica",
+            "--multica-member-id", "fixture-member", "--caller-scope", "dot",
+            "--state", str(tmp_path / "cli.sqlite"), "--run-id", run_id, "--limit", "1", *projects]
+
+
+def test_cli_keeps_incomplete_run_immutable_and_retries_lost_receipts(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DECISION_DOT_TOKEN", "test-decision")
+    monkeypatch.setenv("MULTICA_DOT_TOKEN", "test-multica")
+    with service(tmp_path) as client:
+        for key in ("a", "b"):
+            row = seed_registration(client, registration_id=key, origin=None,
+                                    subject_ref={"task_id": key, "unit_id": key, "unit_id_source": "adapter"})
+            scoped_call(client, "open_v2_audit", {"body": sample_claim(row["registration_id"],
+                                                                     operation_id="open-" + key)})
+        fault = "partial"
+        calls = []
+
+        async def decision(name, args):
+            calls.append((name, deepcopy(args)))
+            if fault == "partial" and name == "list_v2_audits" and "cursor" in args:
+                raise PollError("mcp_call_unconfirmed")
+            body, failed = call(client, name, args, auth=auth("dot"))
+            if failed:
+                raise PollError(body["error"]["code"])
+            if name == "record_v2_poll" and fault == "partial":
+                raise PollError("mcp_call_unconfirmed")  # The server has already stored it.
+            if name == "record_v2_poll" and fault == "wrong_receipt":
+                return {**body, "multica_pending": body["multica_pending"] + 1}
+            return body
+
+        @asynccontextmanager
+        async def connection(url, *_):
+            if url.endswith("/multica"):
+                raise PollError("mcp_connection_unavailable")
+            yield decision
+
+        monkeypatch.setattr(dot_poll, "mcp_connection", connection)
+
+        def run(run_id, expected_exit):
+            assert dot_poll.main(cli_args(tmp_path, run_id, "--project-id", PROJECT_ID)) == expected_exit
+            result = capsys.readouterr()
+            assert not result.err
+            return json.loads(result.out)["projects"][0]
+
+        first = run("partial-run", 1)
+        assert not first["poll"]["audit_list_complete"] and first["poll"]["registration_list_complete"]
+        assert first["unconfirmed_poll_reports"] == ["partial-run"]
+        calls.clear()
+        fault = None
+        replay = run("partial-run", 1)
+        assert replay["already_finished"] and replay["poll"] == first["poll"]
+        assert replay["unconfirmed_poll_reports"] == []
+        assert calls == [("record_v2_poll", {"project_id": PROJECT_ID, "body": first["poll"]})]
+
+        fault = "wrong_receipt"
+        fresh = run("new-scan", 1)
+        assert fresh["poll"]["audit_list_complete"] and fresh["poll"]["registration_list_complete"]
+        assert fresh["unconfirmed_poll_reports"] == ["new-scan"]
+        assert {entry["status"] for entry in fresh["work"]} == {"needs_judgment"}
+        calls.clear()
+        fault = None
+        confirmed = run("new-scan", 0)
+        assert confirmed["already_finished"] and confirmed["poll"] == fresh["poll"]
+        assert calls == [("record_v2_poll", {"project_id": PROJECT_ID, "body": fresh["poll"]})]
+        calls.clear()
+        assert run("new-scan", 0)["unconfirmed_poll_reports"] == [] and not calls
+        assert {entry["status"] for entry in run("normal-business-wait", 0)["work"]} == {"needs_judgment"}
+
+
+def test_cli_preserves_all_project_results_and_returns_failure_on_directory_gap(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DECISION_DOT_TOKEN", "test-decision")
+    monkeypatch.setenv("MULTICA_DOT_TOKEN", "test-multica")
+    discovery = "complete"
+
+    @asynccontextmanager
+    async def connection(*_):
+        async def decision(name, args):
+            if name == "list_v2_audit_projects":
+                if discovery == "failed":
+                    raise PollError("mcp_call_unconfirmed")
+                projects = [{"project_id": "empty", "caller_scope": "dot"}]
+                if discovery == "complete":
+                    projects.append({"project_id": "partial", "caller_scope": "dot"})
+                return {"caller_scope": "dot", "projects": projects, "workspace_directory": {"status": discovery}}
+            if name == "record_v2_poll":
+                return {**args["body"], "caller_scope": "dot"}
+            if args["project_id"] == "partial" and name == "list_v2_registrations":
+                raise PollError("mcp_call_unconfirmed")
+            return {"items": [], "next_cursor": None}
+
+        yield decision
+
+    monkeypatch.setattr(dot_poll, "mcp_connection", connection)
+
+    def run(run_id, expected_exit, *projects):
+        assert dot_poll.main(cli_args(tmp_path, run_id, *projects)) == expected_exit
+        return json.loads(capsys.readouterr().out)
+
+    result = run("mixed", 1, "--all-assigned-projects")
+    empty, partial = result["projects"]
+    assert empty["project_id"] == "empty" and dot_poll.scan_confirmed(empty)
+    assert partial["project_id"] == "partial" and not partial["poll"]["registration_list_complete"]
+    assert run("empty", 0, "--project-id", "empty")["projects"][0]["work"] == []
+    discovery = "unavailable"
+    result = run("directory-outage", 1, "--all-assigned-projects")
+    assert result["workspace_directory"]["status"] == "unavailable" and dot_poll.scan_confirmed(result["projects"][0])
+    discovery = "failed"
+    assert run("discovery-failed", 1, "--all-assigned-projects") == {
+        "projects": [], "workspace_directory": {"status": "unavailable", "reason": "mcp_call_unconfirmed"},
+    }
 
 
 def test_due_evidence_scan_recovers_pages_and_reuses_one_audit_after_lost_reply(tmp_path):

@@ -577,18 +577,27 @@ async def scan_project(decision, multica, state, project_id, run_id, limit, *, n
 
 
 async def sync_reports(decision, state, project_id):
+    from .v2_polls import PollReport
+
     unsent = []
     for previous in state.pending_reports(project_id):
         try:
             receipt = await decision("record_v2_poll", {"project_id": project_id, "body": previous})
-            if (receipt.get("caller_scope") != state.caller_scope
-                    or any(receipt.get(key) != previous[key] for key in
-                           ("run_id", "audit_list_complete", "registration_list_complete"))):
+            if not isinstance(receipt, dict) or receipt.get("caller_scope") != state.caller_scope:
+                raise PollError("poll_receipt_unconfirmed")
+            report = {key: value for key, value in receipt.items() if key != "caller_scope"}
+            if PollReport.model_validate(report) != PollReport.model_validate(previous):
                 raise PollError("poll_receipt_unconfirmed")
             state.confirm_report(project_id, previous["run_id"])
-        except PollError:
+        except (PollError, ValueError):
             unsent.append(previous["run_id"])
     return unsent
+
+
+def scan_confirmed(result):
+    poll = result["poll"]
+    return (poll["audit_list_complete"] is True and poll["registration_list_complete"] is True
+            and not result["unconfirmed_poll_reports"])
 
 
 def matches_assignment(audit, caller_scope):
@@ -673,16 +682,20 @@ async def run(args, state):
         project_ids = args.project_id
         directory = None
         if not project_ids:
-            assignments = await (decision or decision_unavailable)("list_v2_audit_projects", {})
-            if assignments["caller_scope"] != state.caller_scope:
-                raise PollError("audit_scope_mismatch")
-            projects = assignments["projects"]
-            directory = assignments.get("workspace_directory")
-            if directory is not None and directory["status"] not in {"complete", "unavailable"}:
-                raise PollError("invalid_mcp_response")
-            if any(project["caller_scope"] != state.caller_scope for project in projects):
-                raise PollError("audit_scope_mismatch")
-            project_ids = [project["project_id"] for project in projects]
+            try:
+                assignments = await (decision or decision_unavailable)("list_v2_audit_projects", {})
+                if assignments["caller_scope"] != state.caller_scope:
+                    raise PollError("audit_scope_mismatch")
+                projects = assignments["projects"]
+                directory = assignments.get("workspace_directory")
+                if directory is not None and directory["status"] not in {"complete", "unavailable"}:
+                    raise PollError("invalid_mcp_response")
+                if any(project["caller_scope"] != state.caller_scope for project in projects):
+                    raise PollError("audit_scope_mismatch")
+                project_ids = [project["project_id"] for project in projects]
+            except (PollError, KeyError, TypeError) as error:
+                reason = error.code if isinstance(error, PollError) else "invalid_mcp_response"
+                return {"projects": [], "workspace_directory": {"status": "unavailable", "reason": reason}}
         for project_id in dict.fromkeys(project_ids):
             output.append(await scan_project(decision or decision_unavailable, multica, state, project_id,
                                              args.run_id, args.limit,
@@ -717,7 +730,8 @@ def main(argv=None):
                 raise PollError("poll_already_running") from None
             result = asyncio.run(run(args, PollState(args.state, args.caller_scope)))
         print(canonical(result))
-        if (result.get("workspace_directory") or {}).get("status") == "unavailable":
+        if ((result.get("workspace_directory") or {}).get("status") == "unavailable"
+                or not all(scan_confirmed(project) for project in result["projects"])):
             return 1
     except (PollError, OSError, ValueError, KeyError, TypeError, RuntimeError, ExceptionGroup, sqlite3.Error) as error:
         print(canonical({"status": "interrupted",
