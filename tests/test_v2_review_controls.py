@@ -1,0 +1,157 @@
+from fastapi.testclient import TestClient
+
+from decision_service.app import create_app
+from decision_service.settings import Settings
+
+from test_v2_ledger import example
+
+
+PROJECT = "p"
+BASE = "/v2/projects/p"
+REG = BASE + "/registrations"
+AUDITS = BASE + "/audits"
+BATCH = BASE + "/batch-approvals"
+
+
+def auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def client(tmp_path, *, assigned=False):
+    def role(scope, grants):
+        return {"caller_scope": scope, "project_ids": list(grants), "bank_ids": [], "v2_grants": grants}
+
+    callers = {
+        "producer": role("source", {"p": ["read", "register"], "q": ["read", "register"]}),
+        "reviewer": role("reviewer", {"p": ["read", "review"], "r": ["read", "review"]}),
+        "other-reviewer": role("other-reviewer", {"p": ["read", "review"]}),
+        "dot": role("dot", {"p": ["audit"]}),
+    }
+    return TestClient(create_app(Settings(db_path=tmp_path / "test.sqlite3", callers=callers,
+                                          v2_auditors={PROJECT: "dot"} if assigned else {})))
+
+
+def register(http, key, scene, *, project=PROJECT, revision=1, kind="exercise"):
+    reg = example(registration_id=key, scene_id=scene, origin=None, revision=revision, sample_kind=kind,
+                  subject_ref={"task_id": key, "unit_id": "unit", "unit_id_source": "adapter"})
+    reg["node"]["recheck_at"] = "2026-12-02T00:00:00Z" if revision == 2 else None
+    response = http.post(f"/v2/projects/{project}/registrations", headers=auth("producer"), json=reg)
+    return response.raise_for_status().json()["registration"]
+
+
+def opinion(http, key, choice, reason, *, op):
+    return http.post(AUDITS, headers=auth("reviewer"), json={
+        "operation_id": op, "registration_id": key, "seen_revision": 1,
+        "source": "human", "opinion": choice, "reason": reason,
+    })
+
+
+def test_review_evidence_is_taken_from_seen_version_and_unassigned_opinion_can_be_reassigned(tmp_path):
+    with client(tmp_path) as http:
+        snapshot = register(http, "a", "cover.internal")
+        register(http, "a", "cover.internal", revision=2)
+        assert opinion(http, "a", "disapprove", " \n\t ", op="blank").status_code == 400
+        one = opinion(http, "a", "approve", "", op="approve-a").raise_for_status().json()
+        assert opinion(http, "a", "approve", "", op="approve-a").json() == one
+        assert one["assigned_to"] is None and one["status"] == "waiting_claim"
+        assert one["seen_revision"] == one["seen"]["revision"] == 1
+        assert one["seen"]["artifact_version"] == snapshot["artifact_version"]
+        assert one["claim"]["scope"] == snapshot["goal"]["criterion"]
+        assert set(snapshot["evidence_refs"]) <= set(one["claim"]["evidence_refs"])
+        assert one["opinions"][0]["reason"] == ""
+        two = opinion(http, "a", "approve", " 建议复看同版样图 ", op="approve-note").json()
+        assert two["audit_id"] == one["audit_id"]
+        assert two["opinions"][-1]["reason"] == "建议复看同版样图"
+        three = opinion(http, "a", "disapprove", "同版样图不足", op="disapprove-a").json()
+        assert three["opinions"][-1]["reason"] == "同版样图不足"
+
+    with client(tmp_path, assigned=True) as http:
+        key = f"{AUDITS}/{one['audit_id']}"
+        stored = http.get(key, headers=auth("reviewer")).raise_for_status().json()
+        assert stored == three
+        assigned = http.post(key, headers=auth("reviewer"), json={
+            "operation_id": "assign-existing", "expected_revision": stored["revision"], "action": "reassign",
+            "data": {"scope": stored["claim"]["scope"], "reason": "正式身份已就绪", "evidence_refs": ["assignment"]},
+        }).raise_for_status().json()
+        assert assigned["assigned_to"] == "dot" and assigned["opinions"] == stored["opinions"]
+        claimed = http.post(key, headers=auth("dot"), json={
+            "operation_id": "claim-existing", "expected_revision": assigned["revision"], "action": "claim",
+            "data": {"opinion_id": stored["opinions"][0]["opinion_id"]},
+        }).raise_for_status().json()
+        assert claimed["opinions"][0]["claimed_by"] == "dot"
+
+
+def test_batch_uses_signed_filter_snapshot_and_exact_revisions(tmp_path):
+    with client(tmp_path) as http:
+        for key in range(33):
+            register(http, f"cover-{key:02}", "cover.Five_人")
+        register(http, "other-scene", "audio.route")
+        register(http, "natural", "cover.Five_人", kind="natural")
+        register(http, "foreign", "cover.Five_人", project="q")
+        opinion(http, "cover-00", "approve", "已有认可", op="approved-first").raise_for_status()
+        headers = auth("reviewer")
+        filters = {"scene_query": "  FIVE_人 ", "sample_kind": "exercise", "feedback_missing": False}
+        preview = http.get(BATCH, headers=headers, params=filters).raise_for_status().json()
+        assert len(preview["items"]) == 33
+        assert http.get(BATCH, headers=auth("producer")).status_code == 403
+        assert http.post(BATCH, headers=auth("producer"), json=preview).status_code == 403
+        assert http.post("/v2/projects/q/batch-approvals", headers=headers, json=preview).status_code == 403
+        assert http.post(BATCH, headers=auth("other-reviewer"), json=preview).status_code == 400
+        assert http.post(BATCH, headers=headers, json={**preview, "items": preview["items"][:-1]}).status_code == 400
+        register(http, "cover-01", "cover.Five_人", revision=2)
+        register(http, "cover-new", "cover.Five_人")
+        result = http.post(BATCH, headers=headers, json=preview).raise_for_status().json()["items"]
+        assert len(result) == 33
+        assert result[0]["status"] == "already_approved"
+        assert result[1] == {"registration_id": "cover-01", "revision": 1, "status": "changed", "current_revision": 2}
+        assert all(item["status"] == "approved" and item["audit_id"] for item in result[2:])
+        audits = http.get(AUDITS, headers=headers).json()["items"]
+        assert {item["registration_id"] for item in audits} == {f"cover-{n:02}" for n in range(33)} - {"cover-01"}
+        assert all(len(item["opinions"]) == 1 for item in audits)
+        assert all(item["seen_revision"] == 1 for item in audits)
+
+    with client(tmp_path) as http:
+        replay = http.post(BATCH, headers=headers, json=preview).raise_for_status().json()["items"]
+        assert [item["status"] for item in replay] == ["already_approved", "changed"] + ["already_approved"] * 31
+        assert {item.get("opinion_id") for item in replay} == {item.get("opinion_id") for item in result}
+
+
+def test_scene_queries_are_literal_and_filter_before_paging(tmp_path):
+    with client(tmp_path) as http:
+        for key, scene, kind in (("a", "audio.cut", "natural"), ("b", "Cover.Same_Size中文", "natural"),
+                                 ("c", "cover.same-size中文", "natural"), ("d", "cover.other", "exercise")):
+            register(http, key, scene, kind=kind)
+            opinion(http, key, "approve", "", op="read-" + key).raise_for_status()
+        register(http, "foreign", "cover.same-size中文", project="q")
+        headers = auth("reviewer")
+        filters = {"scene_query": "  cOvEr ", "limit": 1, "sample_kind": "natural", "feedback_missing": False}
+        first = http.get(REG, headers=headers, params=filters).raise_for_status().json()
+        second = http.get(REG, headers=headers, params={**filters, "cursor": first["next_cursor"]}).json()
+        assert [p["items"][0]["registration_id"] for p in (first, second)] == ["b", "c"]
+        assert second["next_cursor"] is None
+        assert http.get(REG, headers=headers, params={"scene_id": "cover"}).json()["items"] == []
+        assert len(http.get(REG, headers=headers, params={"scene_query": " \n "}).json()["items"]) == 4
+        for endpoint in (REG, AUDITS):
+            assert [item["registration_id"] for item in http.get(endpoint, headers=headers,
+                                                                   params={"scene_query": "_size中文"}).json()["items"]] == ["b"]
+            assert http.get(endpoint, headers=headers, params={"scene_query": "%"}).json()["items"] == []
+        audit_filters = {"scene_query": " 中文 ", "pending_only": True, "limit": 1}
+        first = http.get(AUDITS, headers=headers, params=audit_filters).json()
+        second = http.get(AUDITS, headers=headers, params={**audit_filters, "cursor": first["next_cursor"]}).json()
+        assert [p["items"][0]["registration_id"] for p in (first, second)] == ["b", "c"]
+        assert http.get(AUDITS, headers=headers, params={"scene_query": "中文", "registration_id": "a"}).json()["items"] == []
+        assert http.get("/v2/projects/q/registrations", headers=headers, params=filters).status_code == 403
+
+
+def test_project_names_refresh_and_are_visible_only_for_granted_projects(tmp_path):
+    names = tmp_path / "v2-project-names.json"
+    with client(tmp_path) as http:
+        headers = auth("reviewer")
+        names.write_text('{"p":" 同名 ","q":"未授权","r":"同名"}')
+        projects = http.get("/v2/projects", headers=headers).json()["projects"]
+        assert [(row["project_id"], row["name"]) for row in projects] == [("p", "同名"), ("r", "同名")]
+        names.write_text('{"p":"改名","r":" "}')
+        projects = http.get("/v2/projects", headers=headers).json()["projects"]
+        assert projects[0]["name"] == "改名" and "name" not in projects[1]
+        names.write_text("{")
+        assert all("name" not in row for row in http.get("/v2/projects", headers=headers).json()["projects"])

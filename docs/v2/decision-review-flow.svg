@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1502" viewBox="0 0 1440 1502" role="img" aria-labelledby="title desc"><title id="title">项目决策 · 回传、复核与复用</title><desc id="desc">执行方自动回传，Dot 沿原卡追收到期欠项。统计按验收目标更新，已核实案例归档后供下次召回。人工异议或 Dot 主动审计引出的改进事项沿原卡送审。一审、二审未通过由维护人改进再送；三次未通过后，公子接手终审处置。Dot 沿原卡落实认可的处置或查证异议，核对留档依据或复验结果后销项。</desc><g font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<rect x="0" y="0" width="1440" height="1502" rx="0" fill="#fafbf9" stroke="none"/>
+<text x="40" y="52" font-size="36" font-weight="600" fill="#163a3b">项目决策 · 回传、复核与复用</text>
+<text x="1145" y="50" font-size="19" font-weight="400" fill="#364f58">凡人项目  /  v2 试点讨论稿</text>
+<rect x="38" y="76" width="365" height="85" rx="10" fill="#eaf1f5" stroke="#abc3d0"/>
+<text x="54" y="105" font-size="22" font-weight="600" fill="#244c5e">执行方自动回传</text>
+<text x="54" y="128" font-size="17" font-weight="400" fill="#364f58">登记目标、负责人、验收节点</text>
+<text x="54" y="151" font-size="17" font-weight="400" fill="#364f58">实际采用与结果分别回传</text>
+<rect x="498" y="76" width="390" height="85" rx="10" fill="#eaf1f5" stroke="#abc3d0"/>
+<text x="514" y="105" font-size="22" font-weight="600" fill="#244c5e">项目登记 · 逐项核对回执</text>
+<text x="514" y="128" font-size="17" font-weight="400" fill="#364f58">关联原卡、产物版本、事件及修订</text>
+<text x="514" y="151" font-size="17" font-weight="400" fill="#364f58">结果可先到，质量按签认范围记录</text>
+<rect x="972" y="76" width="430" height="85" rx="10" fill="#e8f3eb" stroke="#a8c8af"/>
+<text x="988" y="105" font-size="22" font-weight="600" fill="#286147">Web 统计 · 按事前目标</text>
+<text x="988" y="128" font-size="17" font-weight="400" fill="#364f58">达成率、到期覆盖率、决策耗时</text>
+<text x="988" y="151" font-size="17" font-weight="400" fill="#364f58">迟到修订更新原窗口，同一单元计一次</text>
+<rect x="38" y="203" width="365" height="85" rx="10" fill="#fcf3e1" stroke="#dfc79c"/>
+<text x="54" y="232" font-size="22" font-weight="600" fill="#82551b">到期缺项 · Dot 轮询原卡</text>
+<text x="54" y="255" font-size="17" font-weight="400" fill="#364f58">有原件交代理补传，读回后销项</text>
+<text x="54" y="278" font-size="17" font-weight="400" fill="#364f58">缺原件找负责人，按条件复查</text>
+<rect x="498" y="203" width="390" height="85" rx="10" fill="#eaf1f5" stroke="#abc3d0"/>
+<text x="514" y="232" font-size="22" font-weight="600" fill="#244c5e">进入复核 · 审计结论存 SQLite</text>
+<text x="514" y="255" font-size="17" font-weight="400" fill="#364f58">人工异议或 Dot 选案，详见下方</text>
+<text x="514" y="278" font-size="17" font-weight="400" fill="#364f58">核实具体主张，留原件、范围和修订</text>
+<rect x="972" y="203" width="430" height="85" rx="10" fill="#e8f3eb" stroke="#a8c8af"/>
+<text x="988" y="232" font-size="22" font-weight="600" fill="#286147">知识维护人归档 → 下次同场景召回</text>
+<text x="988" y="255" font-size="17" font-weight="400" fill="#364f58">项目 Hindsight 留文档回执；引用前核有效版</text>
+<text x="988" y="278" font-size="17" font-weight="400" fill="#364f58">凡人 r1 只可引用内部采用，外观仍待验</text>
+<polyline points="403,119 494,119" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="494,119 485,115 485,123" fill="#69868c"/>
+<polyline points="888,119 968,119" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="968,119 959,115 959,123" fill="#69868c"/>
+<polyline points="219,162 219,199" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="219,199 215,190 223,190" fill="#69868c"/>
+<polyline points="404,245 451,245 451,142 494,142" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="494,142 485,138 485,146" fill="#69868c"/>
+<polyline points="691,162 691,199" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="691,199 687,190 695,190" fill="#69868c"/>
+<polyline points="888,245 968,245" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="968,245 959,241 959,249" fill="#69868c"/>
+<text x="40" y="313" font-size="16" font-weight="400" fill="#395359">CLOU-116 是历史参照；下述为 v2 处置路径。业务可在复核期间继续。</text>
+<rect x="38" y="328" width="837" height="407" rx="14" fill="#eef2f4" stroke="none"/>
+<rect x="898" y="328" width="504" height="407" rx="14" fill="#eaf1f5" stroke="none"/>
+<text x="55" y="363" font-size="25" font-weight="600" fill="#274b5d">公子 · Web 人工复核</text>
+<text x="918" y="363" font-size="25" font-weight="600" fill="#274b5d">云端 Dot · 主动审计复核</text>
+<rect x="55" y="382" width="258" height="68" rx="9" fill="#e8f3eb" stroke="#a8c8af"/>
+<text x="69" y="411" font-size="21" font-weight="600" fill="#286147">认可 → 意见留档</text>
+<text x="69" y="436" font-size="16" font-weight="400" fill="#364f58">Dot 标记原审计，本次意见结束</text>
+<rect x="332" y="382" width="524" height="68" rx="9" fill="#e8f1f9" stroke="#adc4d8"/>
+<text x="346" y="411" font-size="21" font-weight="600" fill="#2d5271">不认可 → 提交异议</text>
+<text x="346" y="436" font-size="16" font-weight="400" fill="#364f58">指出存疑的判断，Web 保存所见版本并返回异议号</text>
+<polyline points="594,451 594,472" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="594,472 598,462 590,462" fill="#69868c"/>
+<rect x="332" y="476" width="524" height="68" rx="9" fill="#ffffff" stroke="#b4c8cf"/>
+<text x="346" y="505" font-size="21" font-weight="600" fill="#244c5e">Dot 下轮签收 → 核原件</text>
+<text x="346" y="530" font-size="16" font-weight="400" fill="#364f58">核规则、证据和实际采用，在原 Web 异议下答复公子</text>
+<polyline points="594,546 594,564 180,564" fill="none" stroke="#69868c" stroke-width="2"/>
+<polyline points="594,564 715,564" fill="none" stroke="#69868c" stroke-width="2"/>
+<polyline points="180,564 180,578" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="180,578 184,568 176,568" fill="#69868c"/>
+<polyline points="444,564 444,578" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="444,578 448,568 440,568" fill="#69868c"/>
+<polyline points="715,564 715,578" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="715,578 719,568 711,568" fill="#69868c"/>
+<rect x="55" y="582" width="250" height="68" rx="9" fill="#fcf3e1" stroke="#dfc79c"/>
+<text x="69" y="611" font-size="21" font-weight="600" fill="#82551b">证据不足 → 待补证</text>
+<text x="69" y="636" font-size="16" font-weight="400" fill="#364f58">列缺项、找对口，补齐再审</text>
+<rect x="320" y="582" width="248" height="68" rx="9" fill="#e8f3eb" stroke="#a8c8af"/>
+<text x="334" y="611" font-size="21" font-weight="600" fill="#286147">异议不成立 → 结束</text>
+<text x="334" y="636" font-size="16" font-weight="400" fill="#364f58">Dot 答复理由，附原件和范围</text>
+<rect x="584" y="582" width="272" height="68" rx="9" fill="#e8f1f9" stroke="#adc4d8"/>
+<text x="598" y="611" font-size="21" font-weight="600" fill="#2d5271">异议成立 → 先回件</text>
+<text x="598" y="636" font-size="16" font-weight="400" fill="#364f58">Dot 写明查实的问题及依据</text>
+<polyline points="716,651 716,693 553,693" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="553,693 563,697 563,689" fill="#69868c"/>
+<rect x="321" y="671" width="225" height="43" rx="8" fill="#e8f3eb" stroke="#a8c8af"/>
+<text x="335" y="699" font-size="19" font-weight="600" fill="#286147">无需改进：留证结束</text>
+<polyline points="716,693 716,747" fill="none" stroke="#69868c" stroke-width="2"/>
+<text x="728" y="725" font-size="16" font-weight="400" fill="#364f58">需改进</text>
+<rect x="917" y="382" width="465" height="68" rx="9" fill="#e8f1f9" stroke="#adc4d8"/>
+<text x="931" y="411" font-size="21" font-weight="600" fill="#2d5271">定时轮询 → 自主选案</text>
+<text x="931" y="436" font-size="16" font-weight="400" fill="#364f58">按项目选案，核实范围与修订后可归档</text>
+<polyline points="1148,451 1148,472" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="1148,472 1152,462 1144,462" fill="#69868c"/>
+<rect x="917" y="476" width="465" height="68" rx="9" fill="#ffffff" stroke="#b4c8cf"/>
+<text x="931" y="505" font-size="21" font-weight="600" fill="#244c5e">Dot 建审计记录 → 核原件</text>
+<text x="931" y="530" font-size="16" font-weight="400" fill="#364f58">无需人工提异议；结论回到本次审计记录</text>
+<polyline points="1148,546 1148,562 1025,562" fill="none" stroke="#69868c" stroke-width="2"/>
+<polyline points="1148,562 1265,562" fill="none" stroke="#69868c" stroke-width="2"/>
+<polyline points="1025,562 1025,578" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="1025,578 1029,568 1021,568" fill="#69868c"/>
+<polyline points="1265,562 1265,578" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="1265,578 1269,568 1261,568" fill="#69868c"/>
+<rect x="917" y="582" width="218" height="68" rx="9" fill="#fcf3e1" stroke="#dfc79c"/>
+<text x="931" y="611" font-size="21" font-weight="600" fill="#82551b">证据不足 → 补证</text>
+<text x="931" y="636" font-size="16" font-weight="400" fill="#364f58">保留跟进人，补齐再审</text>
+<rect x="1150" y="582" width="232" height="68" rx="9" fill="#e8f1f9" stroke="#adc4d8"/>
+<text x="1164" y="611" font-size="21" font-weight="600" fill="#2d5271">证据充分 → 回件</text>
+<text x="1164" y="636" font-size="16" font-weight="400" fill="#364f58">写明结论和处置依据</text>
+<polyline points="1265,651 1265,693 1141,693" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="1141,693 1151,697 1151,689" fill="#69868c"/>
+<rect x="917" y="671" width="217" height="43" rx="8" fill="#e8f3eb" stroke="#a8c8af"/>
+<text x="930" y="699" font-size="19" font-weight="600" fill="#286147">无需改进：留证结束</text>
+<polyline points="1265,693 1265,747 716,747" fill="none" stroke="#69868c" stroke-width="2"/>
+<text x="1277" y="725" font-size="16" font-weight="400" fill="#364f58">需改进</text>
+<polyline points="716,747 716,764" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="716,764 720,754 712,754" fill="#69868c"/>
+<rect x="38" y="768" width="1364" height="296" rx="10" fill="#e8f0ef" stroke="none" />
+<text x="57" y="803" font-size="24" font-weight="600" fill="#244f50">同一改进事项 · 最多三次正式送审</text>
+<text x="57" y="834" font-size="18" font-weight="400" fill="#395359">Dot 沿 Multica 原卡交办，维护人签收；每次送审附候选版本、改动和原件。</text>
+<rect x="58" y="864" width="208" height="75" rx="10" fill="#fff" stroke="#b4c8cf" />
+<text x="72" y="895" font-size="24" font-weight="600" fill="#244c5e">一审</text>
+<text x="72" y="922" font-size="16" font-weight="400" fill="#395359">核原问题、标准与证据</text>
+<rect x="416" y="864" width="208" height="75" rx="10" fill="#fff" stroke="#b4c8cf" />
+<text x="430" y="895" font-size="24" font-weight="600" fill="#244c5e">二审</text>
+<text x="430" y="922" font-size="16" font-weight="400" fill="#395359">逐项核一审缺口与改动</text>
+<rect x="774" y="864" width="208" height="75" rx="10" fill="#fff" stroke="#b4c8cf" />
+<text x="788" y="895" font-size="24" font-weight="600" fill="#244c5e">终审</text>
+<text x="788" y="922" font-size="16" font-weight="400" fill="#395359">对照前两轮和本次实测</text>
+<polyline points="267,902 411,902" fill="none" stroke="#93602b" stroke-width="2" />
+<polygon points="411,902 401.0,898 401.0,906" fill="#93602b" />
+<text x="305" y="886" font-size="18" font-weight="600" fill="#82551b">未通过</text>
+<text x="280" y="929" font-size="17" font-weight="400" fill="#82551b">原卡改进再送</text>
+<polyline points="625,902 769,902" fill="none" stroke="#93602b" stroke-width="2" />
+<polygon points="769,902 759.0,898 759.0,906" fill="#93602b" />
+<text x="663" y="886" font-size="18" font-weight="600" fill="#82551b">未通过</text>
+<text x="638" y="929" font-size="17" font-weight="400" fill="#82551b">原卡改进再送</text>
+<polyline points="984,902 1128,902" fill="none" stroke="#a13e3d" stroke-width="2" />
+<polygon points="1128,902 1118.0,898 1118.0,906" fill="#a13e3d" />
+<text x="994" y="885" font-size="18" font-weight="600" fill="#933739">三次均未通过</text>
+<rect x="1134" y="864" width="243" height="75" rx="10" fill="#fbecea" stroke="#d59d98" />
+<text x="1148" y="895" font-size="22" font-weight="600" fill="#942d36">重点 · 待人工复核</text>
+<text x="1148" y="922" font-size="16" font-weight="400" fill="#743d40">停止自动送审，Web 标记</text>
+<polyline points="162,940 162,968" fill="none" stroke="#527967" stroke-width="2" />
+<polyline points="520,940 520,968" fill="none" stroke="#527967" stroke-width="2" />
+<polyline points="878,940 878,968" fill="none" stroke="#527967" stroke-width="2" />
+<polyline points="162,968 878,968" fill="none" stroke="#527967" stroke-width="2" />
+<polyline points="520,968 520,981" fill="none" stroke="#527967" stroke-width="2" />
+<polygon points="520,981 524.0,971 516.0,971" fill="#527967" />
+<rect x="159" y="985" width="722" height="56" rx="10" fill="#e8f3eb" stroke="#a8c8af" />
+<text x="181" y="1021" font-size="21" font-weight="600" fill="#286147">任一轮通过 → 回填通过范围和依据，结束本事项送审</text>
+<text x="963" y="1008" font-size="17" font-weight="400" fill="#395359">补证、等样本、重试：留在本轮。</text>
+<text x="963" y="1034" font-size="17" font-weight="400" fill="#395359">人工复核滞后，原业务照常。</text>
+<polyline points="1315,940 1315,1079" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="1315,1079 1320,1070 1310,1070" fill="#69868c"/>
+<rect x="38" y="1083" width="1364" height="72" rx="10" fill="#fbecea" stroke="#d59d98"/>
+<text x="57" y="1114" font-size="24" font-weight="600" fill="#852e35">公子在项目 Web 接手重点待办</text>
+<text x="57" y="1140" font-size="18" font-weight="400" fill="#364f58">查看原卡、三轮退回依据和 Dot 的终审处置建议。</text>
+<polyline points="720,1156 720,1167 355,1167 355,1179" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="355,1179 360,1170 350,1170" fill="#69868c"/>
+<polyline points="720,1167 1040,1167 1040,1179" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="1040,1179 1045,1170 1035,1170" fill="#69868c"/>
+<rect x="38" y="1183" width="647" height="91" rx="10" fill="#e8f3eb" stroke="#a8c8af"/>
+<rect x="711" y="1183" width="691" height="91" rx="10" fill="#e8f1f9" stroke="#adc4d8"/>
+<text x="57" y="1212" font-size="23" font-weight="600" fill="#286147">认可终审处置意见</text>
+<text x="57" y="1246" font-size="19" font-weight="400" fill="#364f58">Dot 下轮签收，将认可的处置写回 Multica 原线程。</text>
+<text x="730" y="1212" font-size="23" font-weight="600" fill="#2d5271">不认可终审处置意见</text>
+<text x="730" y="1240" font-size="18" font-weight="400" fill="#364f58">Dot 沿原线程核证、回 Web 答复。缺证则补，异议成立则更正。</text>
+<text x="730" y="1264" font-size="18" font-weight="400" fill="#364f58">仍有分歧：保留重点，等公子确定处置。</text>
+<polyline points="355,1275 355,1286 720,1286" fill="none" stroke="#69868c" stroke-width="2"/>
+<polyline points="1040,1275 1040,1286 720,1286 720,1300" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="720,1300 725,1291 715,1291" fill="#69868c"/>
+<rect x="38" y="1304" width="1364" height="49" rx="10" fill="#e8f0ef" stroke="#a8c8c0"/>
+<text x="57" y="1336" font-size="22" font-weight="600" fill="#244f50">Dot 按确定的处置沿原卡跟进 · 保留三轮历史</text>
+<polyline points="720,1354 720,1364 355,1364 355,1374" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="355,1374 360,1365 350,1365" fill="#69868c"/>
+<polyline points="720,1364 1040,1364 1040,1374" fill="none" stroke="#69868c" stroke-width="2"/>
+<polygon points="1040,1374 1045,1365 1035,1365" fill="#69868c"/>
+<rect x="38" y="1378" width="647" height="75" rx="10" fill="#e8f3eb" stroke="#a8c8af"/>
+<rect x="711" y="1378" width="691" height="75" rx="10" fill="#fff" stroke="#b4c8cf"/>
+<text x="57" y="1408" font-size="22" font-weight="600" fill="#286147">留档</text>
+<text x="57" y="1436" font-size="18" font-weight="400" fill="#364f58">原卡有具名结论、范围和依据，Dot 核对 Web 同一事项后销项。</text>
+<text x="730" y="1408" font-size="22" font-weight="600" fill="#244c5e">整改</text>
+<text x="730" y="1436" font-size="18" font-weight="400" fill="#364f58">维护人签收；下次适用样本复验达标，Dot 核对两端后销项。</text>
+<text x="40" y="1485" font-size="17" font-weight="400" fill="#364f58">缺样本、缺回执或未达标，保留责任人沿原卡跟进。人工处置期间原业务照常。</text>
+</g></svg>

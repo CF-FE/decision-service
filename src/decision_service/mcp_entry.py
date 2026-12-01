@@ -32,9 +32,15 @@ class DecisionLookup(StrictModel):
 
 
 class DecisionMCPEndpoint:
-    def __init__(self, settings, caller_for_bearer, evaluate, read_decision, record_feedback, oauth):
+    def __init__(self, settings, caller_for_bearer, evaluate, read_decision, record_feedback, oauth,
+                 *, ledger=None, audits=None, polls=None):
         self.caller_for_bearer = caller_for_bearer
         self.oauth = oauth
+        v2 = None
+        if ledger is not None or audits is not None or polls is not None:
+            from .v2_mcp import V2Tools
+
+            v2 = V2Tools(ledger, audits, polls)
         lookup_schema = DecisionLookup.model_json_schema()
         lookup_schema["oneOf"] = [{"required": ["decision_id"]}, {"required": ["request_id"]}]
         tools = [
@@ -61,7 +67,9 @@ class DecisionMCPEndpoint:
         ]
 
         async def list_tools(ctx, params):
-            return ListToolsResult(tools=tools)
+            caller = None if ctx.request is None else getattr(ctx.request.state, "decision_caller", None)
+            available = v2.tools_for(caller) if v2 is not None and caller is not None else []
+            return ListToolsResult(tools=[*tools, *available])
 
         async def call_tool(ctx, params):
             args = params.arguments or {}
@@ -76,6 +84,8 @@ class DecisionMCPEndpoint:
                     result = await run_in_threadpool(read_decision, caller, lookup.decision_id, lookup.request_id)
                 elif params.name == "record_decision_feedback":
                     result = await run_in_threadpool(record_feedback, Feedback.model_validate(args), caller)
+                elif v2 is not None and params.name in v2:
+                    result = await run_in_threadpool(v2.call, params.name, caller, args)
                 else:
                     raise MCPError(INVALID_PARAMS, "Unknown Decision Service tool.")
             except ValidationError:

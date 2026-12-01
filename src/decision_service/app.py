@@ -23,6 +23,12 @@ from .oauth import DecisionOAuth
 from .oauth_storage import OAuthStorageFull
 from .settings import Caller, Settings
 from .storage import Store, canonical, digest
+from . import v2_web
+from .v2_audit import V2Audit
+from .v2_auth import ReviewSessions
+from .v2_cases import V2Cases
+from .v2_ledger import V2Ledger
+from .v2_polls import V2Polls
 
 logger = logging.getLogger(__name__)
 
@@ -398,7 +404,20 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
              if settings.github_oauth else None)
     outcomes = OutcomeInbox(settings, store, persist_feedback)
     outcomes.mount(app, authenticate)
-    mcp = DecisionMCPEndpoint(settings, caller_for_bearer, evaluate, read_decision, record_feedback, oauth)
+    sessions = ReviewSessions(store, settings, caller_for_bearer)
+    sessions.mount(app)
+    ledger = V2Ledger(store, settings)
+    ledger.initialize()
+    ledger.mount(app, sessions.authenticate)
+    audits = V2Audit(store, settings, ledger)
+    audits.initialize()
+    audits.mount(app, sessions.authenticate)
+    V2Cases(store, settings, outcomes.read_document, retrieve).mount(app, sessions.authenticate)
+    polls = V2Polls(store, settings)
+    polls.mount(app, sessions.authenticate)
+    v2_web.mount(app)
+    mcp = DecisionMCPEndpoint(settings, caller_for_bearer, evaluate, read_decision, record_feedback, oauth,
+                              ledger=ledger, audits=audits, polls=polls)
     app.router.routes.append(Route("/mcp", endpoint=mcp, methods=["GET", "POST", "DELETE"]))
     if oauth is not None:
         app.router.routes.extend(oauth.routes)

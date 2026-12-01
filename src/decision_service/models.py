@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
 
 from .settings import Name
 
@@ -31,6 +31,19 @@ def usage_without_cash(value):
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
+
+
+NativeMulticaID = Annotated[str, StringConstraints(
+    pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+)]
+
+
+class MulticaOrigin(StrictModel):
+    instance_id: Annotated[str, StringConstraints(max_length=200, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")]
+    workspace_id: NativeMulticaID
+    project_id: NativeMulticaID
+    issue_id: NativeMulticaID
+    parent_comment_id: NativeMulticaID
 
 
 class Candidate(StrictModel):

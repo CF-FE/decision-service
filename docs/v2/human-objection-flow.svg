@@ -1,0 +1,58 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="635" viewBox="0 0 1100 635" role="img" aria-labelledby="t d">
+  <title id="t">点了“不认可”，云端 Dot 怎么办？</title>
+  <desc id="d">公子提交，Web 保存，Dot 下一轮签收并核原件。证据不足沿原异议补证；不成立回件结束；成立先回件，再判断是否需要沿原卡交接改进。</desc>
+  <g font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+    <rect x="0" y="0" width="1100" height="635" rx="0" fill="#fafbf9" stroke="none" />
+    <text x="34" y="51" font-size="34" font-weight="600" fill="#183b3b">点了“不认可”，云端 Dot 怎么办？</text>
+    <text x="858" y="49" font-size="19" font-weight="400" fill="#54696b">凡人项目 / v2 讨论稿</text>
+    <text x="35" y="91" font-size="20" font-weight="400" fill="#365553">异议单可随时提交；业务照常执行，人工复核无回撤权限。</text>
+    <rect x="34" y="125" width="301" height="83" rx="10" fill="#ffffff" stroke="#b8c8cc" />
+    <text x="51" y="156" font-size="23" font-weight="600" fill="#24454e">公子提出异议</text>
+    <text x="51" y="186" font-size="18" font-weight="400" fill="#283e45">选中判断，写明质疑理由</text>
+    <rect x="399" y="125" width="301" height="83" rx="10" fill="#ffffff" stroke="#b8c8cc" />
+    <text x="416" y="156" font-size="23" font-weight="600" fill="#24454e">Web 保存 · 待签收</text>
+    <text x="416" y="186" font-size="18" font-weight="400" fill="#283e45">固定版本，返回异议编号</text>
+    <rect x="764" y="125" width="302" height="83" rx="10" fill="#edf3f8" stroke="#b7cedd" />
+    <text x="781" y="156" font-size="23" font-weight="600" fill="#28516d">Dot 下一轮签收</text>
+    <text x="781" y="186" font-size="18" font-weight="400" fill="#283e45">核当时的规则、证据和回执</text>
+    <polyline points="338,167 394,167" fill="none" stroke="#66828a" stroke-width="2" />
+    <polygon points="394.00,167.00 384.00,163.00 384.00,171.00" fill="#66828a" />
+    <polyline points="703,167 759,167" fill="none" stroke="#66828a" stroke-width="2" />
+    <polygon points="759.00,167.00 749.00,163.00 749.00,171.00" fill="#66828a" />
+    <polyline points="915,210 915,248 184,248" fill="none" stroke="#66828a" stroke-width="2" />
+    <polyline points="184,248 184,274" fill="none" stroke="#66828a" stroke-width="2" />
+    <polygon points="184.00,274.00 188.00,264.00 180.00,264.00" fill="#66828a" />
+    <polyline points="550,248 550,274" fill="none" stroke="#66828a" stroke-width="2" />
+    <polygon points="550.00,274.00 554.00,264.00 546.00,264.00" fill="#66828a" />
+    <polyline points="915,248 915,274" fill="none" stroke="#66828a" stroke-width="2" />
+    <polygon points="915.00,274.00 919.00,264.00 911.00,264.00" fill="#66828a" />
+    <rect x="34" y="280" width="301" height="106" rx="10" fill="#fbf3e7" stroke="#dcc59d" />
+    <text x="51" y="311" font-size="23" font-weight="600" fill="#81591f">证据不足 · 待补证</text>
+    <text x="51" y="341" font-size="18" font-weight="400" fill="#283e45">Dot 回到原异议列出缺件，</text>
+    <text x="51" y="367" font-size="18" font-weight="400" fill="#283e45">沿原卡找对口；补齐后再审。</text>
+    <rect x="399" y="280" width="301" height="106" rx="10" fill="#ecf5ef" stroke="#b1d0bb" />
+    <text x="416" y="311" font-size="23" font-weight="600" fill="#296147">异议不成立 · 回件</text>
+    <text x="416" y="341" font-size="18" font-weight="400" fill="#283e45">Dot 逐项答复，附原件和范围。</text>
+    <text x="416" y="367" font-size="18" font-weight="400" fill="#283e45">公子在 Web 查到回件后可追溯。</text>
+    <rect x="764" y="280" width="302" height="106" rx="10" fill="#edf3f8" stroke="#b7cedd" />
+    <text x="781" y="311" font-size="23" font-weight="600" fill="#28516d">异议成立 · 回件</text>
+    <text x="781" y="341" font-size="18" font-weight="400" fill="#283e45">Dot 写明问题及依据，</text>
+    <text x="781" y="367" font-size="18" font-weight="400" fill="#283e45">在原异议说明后续处置。</text>
+    <text x="50" y="421" font-size="17" font-weight="600" fill="#81591f">保持待核</text>
+    <text x="415" y="421" font-size="17" font-weight="600" fill="#296147">本次异议结束</text>
+    <polyline points="915,388 915,447 550,447 550,470" fill="none" stroke="#66828a" stroke-width="2" />
+    <polygon points="550.00,470.00 554.00,460.00 546.00,460.00" fill="#66828a" />
+    <polyline points="915,447 915,470" fill="none" stroke="#66828a" stroke-width="2" />
+    <polygon points="915.00,470.00 919.00,460.00 911.00,460.00" fill="#66828a" />
+    <rect x="399" y="477" width="301" height="107" rx="10" fill="#ecf5ef" stroke="#b1d0bb" />
+    <text x="416" y="508" font-size="23" font-weight="600" fill="#296147">无需改进 · 结束</text>
+    <text x="416" y="538" font-size="18" font-weight="400" fill="#283e45">现行规则已覆盖且证据齐全，</text>
+    <text x="416" y="564" font-size="18" font-weight="400" fill="#283e45">Dot 回填依据并读回。</text>
+    <rect x="764" y="477" width="302" height="107" rx="10" fill="#edf3f8" stroke="#b7cedd" />
+    <text x="781" y="508" font-size="23" font-weight="600" fill="#28516d">需要改进 · 沿原卡跟进</text>
+    <text x="781" y="538" font-size="18" font-weight="400" fill="#283e45">Dot @ 维护人并核签收；</text>
+    <text x="781" y="564" font-size="18" font-weight="400" fill="#283e45">跟到处置，需复验则回填结果。</text>
+    <text x="35" y="613" font-size="18" font-weight="400" fill="#4b6265">原异议始终可查：审计回件、维护人签收、复验结论分别记录。</text>
+  </g>
+</svg>

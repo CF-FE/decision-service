@@ -16,3 +16,117 @@ Use the connected Decision Service MCP tools. Inspect the tool schema before cal
 - For executable choices, recheck the original task and snapshot before applying the exact frozen candidate through the existing executor. Only a complete, suggested response with a still valid candidate can be applied. Follow the original fallback for stale inputs, refusals, unavailable or unknown decisions, and requests for review or replanning. A decision is neither authorization nor proof of execution.
 - Record application and execution result from the original system, with stable event IDs and actual readback. Keep recommended, launch and effective model configurations separate; unknown effective values remain unknown. Report result coverage from source observations, including known missing results, and preserve unknown scope. Usage can be omitted.
 - Keep pending feedback in the original checkpoint. Retry the same event and revision until its receipt is known; send quality updates as later complete revisions. A receipt only confirms storage. Readback and feedback retry do not replay work, create a role, or advance a workflow.
+- For authorized project audit sweeps, use the [Dot audit worker](https://github.com/CF-FE/decision-service/blob/main/docs/v2/dot-worker.md) under the registered Dot identity. Read the original audit and thread evidence before judging a finding or disposition.
+
+## v2 project rules and source registration
+
+Use this workflow on a configured execution host with Decision Service installed. The project owner supplies the trusted binding, role assignment and activation window. The source adapter must read the workspace, project, issue, unit, proposal and evidence from the original authorized workflow. Supply them as JSON to the executable. Keep the binding file, transport credential and checkpoint under host control and separate from task payloads.
+
+### Maintain and preview
+
+Confirm the rule owner, current behavior and intended effect. Keep rules in the project repository. Each scene is a JSON file named `<scene>.json` under the bound directory. A project-wide file may be configured through `project_file`; omit its `scene` property. Stable rule IDs identify required evidence and candidate exclusions. Required conditions support presence, `equals` and `equals_field`; exclusions are applied after required evidence is satisfied. `target_version` in conditions comes from the frozen candidate version. The same parser and filter serve preview and the published branch. Only legal candidates can be compared by the model; preferences describe the trade-off among them.
+
+Example `decisions/cover.internal_review.json`:
+
+```json
+{
+  "scene": "cover.internal_review",
+  "required": [
+    {"id": "same-version", "field": "sample_version", "equals_field": "target_version"},
+    {"id": "display-size", "field": "sample_px", "equals_field": "display_px"},
+    {"id": "assessment", "field": "recognizable"}
+  ],
+  "exclude": [
+    {"id": "legibility", "candidate_id": "adopt", "when": {"field": "recognizable", "equals": false}}
+  ],
+  "preferences": ["Preserve the parts that already passed review."],
+  "retests": [
+    {
+      "audit_id": "original-audit-id",
+      "missing_required": "same-version",
+      "evidence_refs": ["multica:comment:approved-retest-condition"]
+    }
+  ]
+}
+```
+
+Each optional `retests` entry names the original `audit_id` and one trigger. Use `missing_required` with a published required rule ID to match when that requirement is unmet. Use `when` with the existing condition form to match a native fact, for example `{"field":"recognizable","equals":false}`. The evidence includes the frozen snapshot's `native_ref` and `evidence_refs`, plus any approved references specified by the rule. A matched snapshot records `triggered:true`. A loaded rule whose trigger did not match records `triggered:false`.
+
+Preview and registration evaluate the same declarations. The project-wide and scene files use each audit ID once across their combined rules. An explicit source link for a different audit stays intact. For a declared audit, matching explicit links add evidence and conflicting trigger values reject registration. Inspect the effective `retest_links` at the top level of the saved record. Preserve the original input for replay. When a same-version sample arrives, use a new question key and `prior_registration_id` to retain the original trigger, actual action and eventual signed result on one unit. The audit owner checks the original evidence and the designated workflow reviewer signs acceptance.
+
+The host binding file takes a `bindings` array. Each entry binds one workspace, project and scene to a local repository, fully qualified published Git ref, directory and activation window. Commit rule drafts on a branch so the preview can load both snapshots. Retain older activation windows when a scene returns to v2; record a concrete `disabled_at` on the previous window and use a new `route_version`.
+
+```json
+{
+  "bindings": [{
+    "workspace_id": "10000000-0000-4000-8000-000000000001",
+    "project_id": "10000000-0000-4000-8000-000000000002",
+    "scene": "cover.internal_review",
+    "repository": "/absolute/path/to/project-checkout",
+    "repository_id": "organization/project",
+    "multica_instance_id": "prod",
+    "ref": "refs/heads/main",
+    "directory": "decisions",
+    "enabled_at": "2026-12-01T09:00:00+08:00",
+    "route_version": "cover-pilot-1"
+  }]
+}
+```
+
+```sh
+python -m decision_service.project_rules --config /private/bindings.json \
+  --checkpoint /private/project.sqlite3 preview --draft-ref refs/heads/review-rules < snapshot.json
+```
+
+Compare `before` and `after` alongside both evaluated paths using a missing sample, a same-version sample that fails, and a compliant sample. Resolve conflicting hard requirements with the project owner. Publish through the project's existing review process.
+
+### Register, record and recover
+
+With the same global arguments in the example, invoke the following subcommands:
+
+| Subcommand | Input and output |
+| --- | --- |
+| `register` | Read the assessment JSON below. Freeze route, commit, facts, candidates and pending operations in SQLite before returning. `needs_evidence` asks the original workflow to supply the stated evidence. `blocked` requires a new legal route. `direct` returns the only candidate. `needs_model` keeps the decision pending. A completed model suggestion reports `suggested`; an unusable model record reports `unresolved`. Recheck current authorization and the exact candidate in the source workflow before acting. |
+| `inspect REGISTRATION_ID` | Read local state. Reuse the original stable question key and complete input on retry. New evidence gets a new question key and `prior_registration_id`, with the same unit, goal and node. |
+| `record REGISTRATION_ID` | Read one native observation JSON. Use native evidence and the next full revision, starting at 1 for each observation kind. Result can be recorded before application. |
+| `recover REGISTRATION_ID result` | Read an array of the source workflow's native observations. Only a unique match for the original task, unit, version, goal and known action can be recorded. Otherwise keep `needs_check` visible in local state and have the source owner check the originals. The same command supports `node` and `application`. |
+| `pending` / `flush` | Inspect pending deliveries or reconcile them using the original configured producer credential. Preserve the private checkpoint across restarts. A reopened checkpoint keeps its original service URL. |
+| `legacy-feedback CHECKPOINT_KEY` | When `register` returns `route=legacy`, continue the old workflow. If recovering its feedback through this tool, submit the already-frozen v1 event body using its original identifiers and producer. The command uses the original v1 decision and does not create a v2 registration. Existing hosts may keep using their original recovery command. |
+
+Example `snapshot.json` (use `sample_kind: "exercise"` for isolated cases):
+
+```json
+{
+  "workspace_id": "10000000-0000-4000-8000-000000000001",
+  "project_id": "10000000-0000-4000-8000-000000000002",
+  "scene": "cover.internal_review",
+  "task_id": "10000000-0000-4000-8000-000000000003",
+  "unit_id": "internal-cover-1",
+  "unit_id_source": "adapter",
+  "question_key": "internal-cover-r1",
+  "question": "Which authorized route should the owner take for the internal cover?",
+  "target_version": "r1",
+  "goal_scope": "internal-assembly",
+  "success_criteria": "The same cover version is accepted for internal assembly",
+  "owner_ref": "native-owner-id",
+  "acceptance_node": "cover-review-complete",
+  "recheck_condition": "When the native reviewer publishes the same-version result",
+  "native_ref": "multica:issue:10000000-0000-4000-8000-000000000003",
+  "sample_kind": "exercise",
+  "observed_at": "2026-12-01T10:00:00+08:00",
+  "facts": {"display_px": 160},
+  "evidence_refs": ["multica:comment:10000000-0000-4000-8000-000000000004"],
+  "choices": [
+    {"candidate_id": "adopt", "description": "Adopt for internal assembly", "parameters": {}},
+    {"candidate_id": "revise", "description": "Revise the cover", "parameters": {}}
+  ],
+  "origin": {
+    "instance_id": "prod", "workspace_id": "10000000-0000-4000-8000-000000000001",
+    "project_id": "10000000-0000-4000-8000-000000000002", "issue_id": "10000000-0000-4000-8000-000000000003", "parent_comment_id": "10000000-0000-4000-8000-000000000004"
+  }
+}
+```
+
+- `observed_at` is the timestamp of the source's first assessment snapshot, captured by the trusted host. Keep it across retries and late sync. Optional `recheck_at` schedules a follow-up. Use `evidence_ready_at` only with native time evidence. An optional `native_action_ref` identifies the expected result action when already available. For audit handoff, use `origin` from the verified native Multica thread. Use the four lowercase, hyphenated UUIDs returned by Multica and the instance configured as `multica_instance_id` on the trusted host. Issue labels such as CLOU-200 can appear in evidence references. When no verified native thread is available, leave `origin` empty. For retest links supplied by the source, use `audit_id`, `triggered` and `evidence_refs`. Registration also freezes links determined by published retest declarations. For `case_refs`, use the v2 case verifier's bank, document and audit IDs, both `audit_revision` and `case_revision`, the verified `original_sha256`, evidence references and the `applied_effect`. Submit only fields and references approved for disclosure.
+- All observations carry `kind`, `task_id`, `unit_id`, `artifact_version`, `revision`, `observed_at` and nonempty `evidence_refs`. A `node` observation adds `node_id` and uses the native occurrence time. An `application` adds `selection`, `effective_candidate_id` and `reason`. When a manual choice precedes the model's recommendation, use `selection: "unknown"` and retain its actual candidate ID and reason. A `result` adds `goal_id`, `action_ref`, `outcome`, `execution_status`, `quality_status` and `result_refs`. Use `outcome: "pending"` when the goal has no signed conclusion. Record the reached node before a definitive `met` or `not_met` outcome. A late sign-off updates the same action and result with the next full revision. Optionally attach `first_effective_action` with `occurred_at` and `evidence_refs` to an application or result when both ends of the time interval are known.
+- Configure `DECISION_PROJECT_SERVICE_URL` and `DECISION_PROJECT_TOKEN` in the host. Use HTTPS for a remote service and plain HTTP only for isolated loopback tests. With both values, write commands attempt delivery after the local transaction. Use `--offline` to stage without network. An unresolved online delivery returns exit status 2 with the original local data and pending entries. Recover via `pending` and `flush`; keep the original project and producer. The original workflow owns native reads, actual execution, authorization and sign-off. Ask its owner to follow up on ambiguous observations or unresolved delivery.

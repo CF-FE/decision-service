@@ -13,4 +13,4 @@ cd -- "$(dirname -- "$0")/.."
 uv export --locked --no-dev --no-emit-project --no-cache -o "$output_dir/requirements.lock.txt" >/dev/null
 uv build --wheel --no-cache --out-dir "$output_dir"
 cp deploy/decision-service.service deploy/caddy-route.example deploy/config.example.json \
-    deploy/install-provider-key.py "$output_dir/"
+    deploy/install-provider-key.py deploy/sync-project-names.py "$output_dir/"

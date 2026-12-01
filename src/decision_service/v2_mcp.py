@@ -1,0 +1,107 @@
+"""MCP projections of the v2 registration and audit services."""
+
+from typing import Annotated, Literal
+
+from mcp.types import Tool, ToolAnnotations
+from pydantic import Field
+
+from .errors import APIError
+from .models import StrictModel
+from .settings import Name
+from .storage import canonical
+from .v2_audit_models import AuditAdvance, AuditOpen, Ref, Revision
+from .v2_ledger import RegistrationID
+from .v2_polls import PollReport
+
+
+class ProjectInput(StrictModel):
+    project_id: Name
+
+
+class PageInput(ProjectInput):
+    limit: Annotated[int, Field(ge=1, le=100)] = 50
+    cursor: Name | None = None
+
+
+class RegistrationListInput(PageInput):
+    scene_id: Name | None = None
+    feedback_missing: bool | None = None
+    sample_kind: Literal["natural", "exercise"] | None = None
+    cursor: RegistrationID | None = None
+
+
+class RegistrationInput(ProjectInput):
+    registration_id: RegistrationID
+    revision: Revision | None = None
+
+
+class AuditListInput(PageInput):
+    registration_id: RegistrationID | None = None
+    assigned_to_me: bool = False
+    pending_only: bool = False
+
+
+class AuditInput(ProjectInput):
+    audit_id: Ref
+
+
+class AuditOpenInput(ProjectInput):
+    body: AuditOpen
+
+
+class AuditAdvanceInput(AuditInput):
+    body: AuditAdvance
+
+
+class PollInput(ProjectInput):
+    body: PollReport
+
+
+class V2Tools:
+    """Keep tool discovery and dispatch attached to the same service methods."""
+
+    def __init__(self, ledger, audits, polls):
+        self._tools = {}
+        if ledger is not None:
+            self._add("list_v2_registrations", RegistrationListInput, ledger.list_registrations,
+                      ("project_id",), {"read", "audit"},
+                      "List project registrations. Pass feedback_missing=true for due feedback gaps.")
+            self._add("get_v2_registration", RegistrationInput, ledger.get_registration,
+                      ("project_id", "registration_id"), {"read", "audit"},
+                      "Read an authorized registration and its receipt pointers, optionally at a specific revision.")
+        if audits is not None:
+            self._add("list_v2_audits", AuditListInput, audits.list_audits, ("project_id",), {"read", "audit"},
+                      "List project audits. Pass assigned_to_me=true and pending_only=true for your unfinished queue.")
+            self._add("get_v2_audit", AuditInput, audits.get_audit, ("project_id", "audit_id"), {"read", "audit"},
+                      "Read an authorized audit, its current revision, opinions, and append-only history.")
+            self._add("open_v2_audit", AuditOpenInput, audits.open_audit, ("project_id", "body"), {"audit", "review"},
+                      "Open an authorized audit or reviewer opinion under a stable operation ID.", write=True)
+            self._add("advance_v2_audit", AuditAdvanceInput, audits.advance_audit,
+                      ("project_id", "audit_id", "body"), {"audit", "review", "curate"},
+                      "Append a scoped audit action and read its revision. Business actions stay with their owners.",
+                      write=True)
+        if polls is not None:
+            self._add("record_v2_poll", PollInput, polls.record, ("project_id", "body"), {"audit"},
+                      "Record the actual extent of one audit and feedback scan under its stable run ID.", write=True)
+
+    def _add(self, name, model, method, positional, grants, description, *, write=False):
+        tool = Tool(name=name, description=description, inputSchema=model.model_json_schema(),
+                    annotations=ToolAnnotations(readOnlyHint=not write, destructiveHint=False,
+                                                idempotentHint=True, openWorldHint=False))
+        self._tools[name] = (tool, model, method, positional, grants)
+
+    def __contains__(self, name):
+        return name in self._tools
+
+    def tools_for(self, caller):
+        grants = {grant for project in caller.v2_grants.values() for grant in project}
+        return [tool for tool, _, _, _, allowed in self._tools.values() if allowed & grants]
+
+    def call(self, name, caller, arguments):
+        _, model, method, positional, _ = self._tools[name]
+        try:
+            data = model.model_validate_json(canonical(arguments))
+        except (ValueError, UnicodeError):
+            raise APIError("invalid_request") from None
+        return method(caller, *(getattr(data, key) for key in positional),
+                      **data.model_dump(exclude=set(positional)))

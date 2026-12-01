@@ -1,0 +1,590 @@
+import json
+import re
+from contextlib import closing
+from datetime import datetime, timezone
+from typing import Annotated, Literal, Self
+
+from fastapi import Depends, Query
+from pydantic import AfterValidator, Field, StringConstraints, model_validator
+
+from .errors import APIError
+from .models import MulticaOrigin, Revision, StrictModel, Version
+from .settings import Caller, Name
+from .storage import canonical
+from .v2_auth import require_project
+from .v2_cases import verify_case_reference
+from .v2_metrics import summarize
+
+Kind = Literal["application", "result"]
+RegistrationID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$")]
+
+
+def timestamp(value: str) -> str:
+    if not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
+        value,
+    ):
+        raise ValueError("Timestamp must include time and offset")
+    try:
+        instant = datetime.fromisoformat(value).astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError("Timestamp outside supported range") from exc
+    return instant.isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+Timestamp = Annotated[str, AfterValidator(timestamp)]
+Evidence = Annotated[list[Name], Field(min_length=1)]
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+class Subject(StrictModel):
+    task_id: Name
+    unit_id: Name
+    unit_id_source: Literal["native", "adapter"]
+
+
+class Rule(StrictModel):
+    repository: Name
+    commit: Name
+    clause_ids: list[Name]
+
+
+class Goal(StrictModel):
+    goal_id: Name
+    criterion: Name
+
+
+class Candidate(StrictModel):
+    candidate_id: Name
+    description: Name
+    eligible: bool
+    reason: Name | None
+
+
+class Decision(StrictModel):
+    path: Literal["needs_evidence", "blocked", "rule", "service"]
+    selected_candidate_id: Name | None
+    decision_id: Name | None
+    request_id: Name | None
+
+
+class Node(StrictModel):
+    node_id: Name
+    recheck_at: Timestamp | None
+    recheck_condition: Name
+    reached_at: Timestamp | None
+    evidence_refs: list[Name]
+
+    @model_validator(mode="after")
+    def check_evidence(self) -> Self:
+        if self.reached_at and not self.evidence_refs:
+            raise ValueError("A reached node requires evidence")
+        return self
+
+
+class ExpectedEvent(StrictModel):
+    kind: Kind
+    event_id: Name
+
+
+class FeedbackPointer(ExpectedEvent):
+    revision: Revision
+    receipt_id: Name
+
+
+class Observation(StrictModel):
+    event_id: Name
+    revision: Revision
+    observed_at: Timestamp
+    artifact_version: Name
+    evidence_refs: Evidence
+
+
+class Application(Observation):
+    selection: Literal["recommended", "other", "unknown"]
+    effective_candidate_id: Name | None
+
+
+class Result(Observation):
+    goal_id: Name
+    outcome: Literal["met", "not_met", "pending", "unknown"]
+
+
+class Action(StrictModel):
+    occurred_at: Timestamp
+    evidence_refs: Evidence
+
+
+class CaseReference(StrictModel):
+    bank_id: Name
+    document_id: Name
+    audit_id: Name
+    audit_revision: Revision
+    case_revision: Revision
+    original_sha256: Name = Field(pattern=r"^[0-9a-f]{64}$")
+    evidence_refs: Evidence
+    applied_effect: Name
+
+
+class RetestLink(StrictModel):
+    audit_id: Name
+    triggered: bool
+    evidence_refs: list[Name]
+
+
+class Registration(StrictModel):
+    schema_version: Version
+    registration_id: RegistrationID
+    revision: Revision
+    scene_id: Name
+    registered_at: Timestamp
+    sample_kind: Literal["natural", "exercise"]
+    subject_ref: Subject
+    previous_registration_id: RegistrationID | None
+    rule: Rule
+    goal: Goal
+    assignee: Name
+    artifact_version: Name
+    evidence_refs: list[Name]
+    missing_evidence: list[Name]
+    candidates: list[Candidate]
+    decision: Decision
+    node: Node
+    expected_events: Annotated[list[ExpectedEvent], Field(max_length=2)]
+    feedback: Annotated[list[FeedbackPointer], Field(max_length=2)]
+    application: Application | None
+    result: Result | None
+    evidence_ready_at: Timestamp | None
+    first_effective_action: Action | None
+    case_refs: list[CaseReference]
+    origin: MulticaOrigin | None = None
+    retest_links: list[RetestLink] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_snapshot(self) -> Self:
+        candidates = {candidate.candidate_id: candidate.eligible for candidate in self.candidates}
+        if len(candidates) != len(self.candidates):
+            raise ValueError("Duplicate candidate")
+        eligible = {key for key, value in candidates.items() if value}
+        decision = self.decision
+        if bool(decision.decision_id) != bool(decision.request_id) or (
+            decision.decision_id and decision.path != "service"
+        ):
+            raise ValueError("A service decision needs both references")
+        if decision.selected_candidate_id is not None and decision.selected_candidate_id not in eligible:
+            raise ValueError("Selection must be eligible")
+        if decision.path in ("needs_evidence", "blocked") and decision.selected_candidate_id is not None:
+            raise ValueError("Blocked selection cannot recommend a candidate")
+        if decision.path == "rule" and eligible != {decision.selected_candidate_id}:
+            raise ValueError("Rule selection needs exactly one eligible candidate")
+        if decision.path == "needs_evidence" and not self.missing_evidence:
+            raise ValueError("Missing evidence must be recorded")
+        if decision.path in ("rule", "service") and self.missing_evidence:
+            raise ValueError("A selection requires ready evidence")
+
+        expected = {event.kind: event.event_id for event in self.expected_events}
+        feedback = {event.kind: event for event in self.feedback}
+        if len(expected) != len(self.expected_events) or len(set(expected.values())) != len(expected):
+            raise ValueError("Expected event kinds and IDs must be unique")
+        if len(feedback) != len(self.feedback) or (feedback and not decision.decision_id):
+            raise ValueError("Feedback requires a service decision and unique kinds")
+        for kind, event in feedback.items():
+            if event.event_id != expected.get(kind):
+                raise ValueError("Feedback must match the expected event")
+
+        for kind, observed in (("application", self.application), ("result", self.result)):
+            if observed is None:
+                continue
+            if observed.event_id != expected.get(kind) or observed.artifact_version != self.artifact_version:
+                raise ValueError("Observation must match the expected event and artifact")
+            if kind in feedback and observed.revision != feedback[kind].revision:
+                raise ValueError("Observation and feedback revisions must agree")
+            if observed.observed_at < self.registered_at:
+                raise ValueError("Observation precedes registration")
+        if self.application:
+            actual = self.application.effective_candidate_id
+            selected = decision.selected_candidate_id
+            selection = self.application.selection
+            if ((selection == "recommended" and (actual is None or actual != selected))
+                    or (selection == "other" and (actual is None or actual == selected))):
+                raise ValueError("Application selection conflicts with the actual candidate")
+        if self.node.reached_at and self.node.reached_at < self.registered_at:
+            raise ValueError("Node precedes registration")
+        if self.result and (self.result.goal_id != self.goal.goal_id or (
+            self.result.outcome in ("met", "not_met") and (
+                self.node.reached_at is None or self.node.reached_at > self.result.observed_at
+            )
+        )):
+            raise ValueError("Result must match the goal and reached node")
+        if self.first_effective_action and (self.evidence_ready_at is None
+                or self.first_effective_action.occurred_at < self.evidence_ready_at):
+            raise ValueError("Action requires evidence ready at or before the action")
+        if len({link.audit_id for link in self.retest_links}) != len(self.retest_links) or any(
+            link.triggered and not link.evidence_refs for link in self.retest_links
+        ):
+            raise ValueError("Retest links need unique audit IDs and trigger evidence")
+        return self
+
+
+class V2Ledger:
+    def __init__(self, store, settings):
+        self.store = store
+        self.service_banks = set(settings.service_bank_ids)
+
+    def initialize(self):
+        with closing(self.store.connect()) as conn:
+            conn.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS v2_registrations (
+                    project_id TEXT NOT NULL,
+                    registration_id TEXT NOT NULL,
+                    owner_scope TEXT NOT NULL,
+                    scene_id TEXT NOT NULL,
+                    registered_at TEXT NOT NULL,
+                    sample_kind TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    unit_id TEXT NOT NULL,
+                    goal_id TEXT NOT NULL,
+                    previous_registration_id TEXT,
+                    root_registration_id TEXT NOT NULL,
+                    latest_revision INTEGER NOT NULL,
+                    PRIMARY KEY (project_id, registration_id),
+                    FOREIGN KEY (project_id, previous_registration_id)
+                        REFERENCES v2_registrations(project_id, registration_id)
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS v2_registration_roots
+                    ON v2_registrations(project_id, scene_id, sample_kind, task_id, unit_id, goal_id)
+                    WHERE previous_registration_id IS NULL;
+                CREATE INDEX IF NOT EXISTS v2_registration_time
+                    ON v2_registrations(project_id, registered_at, registration_id);
+                CREATE INDEX IF NOT EXISTS v2_registration_metrics
+                    ON v2_registrations(project_id, sample_kind, scene_id, goal_id);
+                CREATE TABLE IF NOT EXISTS v2_registration_revisions (
+                    project_id TEXT NOT NULL,
+                    registration_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    received_at TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    PRIMARY KEY (project_id, registration_id, revision),
+                    FOREIGN KEY (project_id, registration_id)
+                        REFERENCES v2_registrations(project_id, registration_id)
+                );
+                COMMIT;
+            """)
+
+    def mount(self, app, authenticate):
+        Auth = Annotated[Caller, Depends(authenticate)]
+        path = "/v2/projects/{project_id}/registrations"
+
+        @app.post(path)
+        def register(project_id: str, body: Registration, caller: Auth):
+            return self.register(caller, project_id, body)
+
+        @app.get(path)
+        def registrations(project_id: str, caller: Auth, scene_id: str | None = None,
+                          scene_query: str | None = None,
+                          feedback_missing: bool | None = None,
+                          limit: Annotated[int, Query(ge=1, le=100)] = 50,
+                          cursor: RegistrationID | None = None,
+                          sample_kind: Literal["natural", "exercise"] | None = None):
+            return self.list_registrations(caller, project_id, scene_id=scene_id, limit=limit,
+                                           cursor=cursor, feedback_missing=feedback_missing,
+                                           sample_kind=sample_kind, scene_query=scene_query)
+
+        @app.get(path + "/{registration_id}")
+        def registration(project_id: str, registration_id: RegistrationID, caller: Auth,
+                         revision: Annotated[int, Query(gt=0, le=2**63 - 1)] | None = None):
+            return self.get_registration(caller, project_id, registration_id, revision=revision)
+
+        @app.get("/v2/projects/{project_id}/metrics")
+        def metrics(project_id: str, caller: Auth, start: Timestamp, end: Timestamp,
+                    scene_id: str | None = None, goal_id: str | None = None, scene_query: str | None = None):
+            return self.metrics(caller, project_id, start=start, end=end, scene_id=scene_id, goal_id=goal_id,
+                                scene_query=scene_query)
+
+    def register(self, caller, project_id, body: Registration):
+        require_project(caller, project_id, "register")
+        if body.origin is not None and (
+            body.origin.project_id != project_id or body.origin.issue_id != body.subject_ref.task_id
+        ):
+            raise APIError("invalid_request")
+        data = body.model_dump()
+        try:
+            encoded = canonical(data)
+            encoded.encode("utf-8")
+        except (ValueError, UnicodeError):
+            raise APIError("invalid_request") from None
+        as_of = now()
+        key = (project_id, body.registration_id)
+        with self.store.transaction(write=True) as conn:
+            current = self._registration_row(conn, *key)
+            if current is not None and current["owner_scope"] != caller.caller_scope:
+                raise APIError("not_found")
+            self._verify_references(conn, caller, project_id, data)
+            prior = self._registration_row(conn, *key, revision=body.revision)
+            if prior is not None:
+                if prior["body"] != encoded:
+                    raise APIError("revision_conflict")
+                return {"registration": self._project(conn, prior, as_of, caller), "duplicate": True}
+            if body.revision != (1 if current is None else current["revision"] + 1):
+                raise APIError("revision_conflict")
+
+            if current is None:
+                for case in data["case_refs"]:
+                    verify_case_reference(conn, caller, case)
+                self._insert_registration(conn, caller, project_id, body)
+            else:
+                self._check_update(json.loads(current["body"]), data)
+                conn.execute("""
+                    UPDATE v2_registrations SET latest_revision = ?
+                    WHERE project_id = ? AND registration_id = ?
+                """, (body.revision, *key))
+            conn.execute("""
+                INSERT INTO v2_registration_revisions
+                    (project_id, registration_id, revision, received_at, body)
+                VALUES (?, ?, ?, ?, ?)
+            """, (*key, body.revision, as_of, encoded))
+            row = self._registration_row(conn, *key)
+            return {"registration": self._project(conn, row, as_of, caller), "duplicate": False}
+
+    @staticmethod
+    def _registration_row(conn, project_id, registration_id, *, revision=None):
+        return conn.execute("""
+            SELECT r.project_id, r.owner_scope, r.root_registration_id, v.revision, v.received_at, v.body
+            FROM v2_registrations r
+            JOIN v2_registration_revisions v
+              ON (v.project_id, v.registration_id, v.revision) =
+                 (r.project_id, r.registration_id, COALESCE(?, r.latest_revision))
+            WHERE r.project_id = ? AND r.registration_id = ?
+        """, (revision, project_id, registration_id)).fetchone()
+
+    @staticmethod
+    def _check_update(previous, data):
+        frozen = ("scene_id", "registered_at", "sample_kind", "subject_ref", "previous_registration_id",
+                  "rule", "goal", "artifact_version", "evidence_refs", "missing_evidence",
+                  "candidates", "case_refs", "expected_events", "origin", "retest_links")
+        previous_decision = previous["decision"]
+        decision = data["decision"]
+        if (any(previous[field] != data[field] for field in frozen)
+                or previous_decision["path"] != decision["path"]
+                or (previous_decision["decision_id"] and previous_decision != decision)
+                or (decision["path"] != "service" and previous_decision != decision)
+                or previous["node"]["node_id"] != data["node"]["node_id"]):
+            raise APIError("revision_conflict")
+        if previous["node"]["reached_at"] and not data["node"]["reached_at"]:
+            # A changed occurrence can be recorded with its new time and evidence.
+            raise APIError("revision_conflict")
+        for kind in ("application", "result"):
+            old, updated = previous[kind], data[kind]
+            if old is not None and (updated is None or
+                    (updated != old and updated["revision"] <= old["revision"])):
+                raise APIError("revision_conflict")
+        pointers = {event["kind"]: event for event in data["feedback"]}
+        for prior in previous["feedback"]:
+            kind = prior["kind"]
+            pointer = pointers.get(kind)
+            if pointer is None:
+                # The adapter can record newer native evidence before v1
+                # confirms that revision. Leave that expected receipt open.
+                observation = data[kind]
+                if observation is None or observation["revision"] <= prior["revision"]:
+                    raise APIError("revision_conflict")
+            elif pointer["revision"] < prior["revision"]:
+                raise APIError("revision_conflict")
+
+    def _insert_registration(self, conn, caller, project_id, body):
+        root = body.registration_id
+        if body.previous_registration_id:
+            previous = self._registration_row(conn, project_id, body.previous_registration_id)
+            if previous is None or previous["owner_scope"] != caller.caller_scope:
+                raise APIError("not_found")
+            current = json.loads(previous["body"])
+            if (current["scene_id"] != body.scene_id or current["sample_kind"] != body.sample_kind
+                    or current["subject_ref"] != body.subject_ref.model_dump()
+                    or current["goal"] != body.goal.model_dump()
+                    or current["node"]["node_id"] != body.node.node_id
+                    or current["registered_at"] > body.registered_at):
+                raise APIError("revision_conflict")
+            root = previous["root_registration_id"]
+        elif conn.execute("""
+            SELECT 1 FROM v2_registrations
+            WHERE project_id = ? AND scene_id = ? AND sample_kind = ? AND task_id = ? AND unit_id = ?
+              AND goal_id = ? AND previous_registration_id IS NULL
+        """, (project_id, body.scene_id, body.sample_kind, body.subject_ref.task_id,
+              body.subject_ref.unit_id, body.goal.goal_id)).fetchone():
+            raise APIError("revision_conflict")
+
+        conn.execute("""
+            INSERT INTO v2_registrations (project_id, registration_id, owner_scope, scene_id, registered_at,
+                sample_kind, task_id, unit_id, goal_id, previous_registration_id, root_registration_id,
+                latest_revision)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        """, (project_id, body.registration_id, caller.caller_scope, body.scene_id, body.registered_at,
+              body.sample_kind, body.subject_ref.task_id, body.subject_ref.unit_id, body.goal.goal_id,
+              body.previous_registration_id, root))
+
+    def _verify_references(self, conn, caller, project_id, data):
+        banks = self.service_banks.intersection(caller.bank_ids)
+        if any(case["bank_id"] not in banks for case in data["case_refs"]):
+            raise APIError("forbidden_scope")
+        decision = data["decision"]
+        decision_id = decision["decision_id"]
+        if decision_id is None:
+            return
+        if project_id not in caller.project_ids:
+            raise APIError("not_found")
+        row = conn.execute("""
+            SELECT frozen, record FROM decisions
+            WHERE project_id = ? AND scope = ? AND id = ? AND request_id = ?
+        """, (project_id, caller.caller_scope, decision_id, decision["request_id"])).fetchone()
+        if row is None:
+            raise APIError("not_found")
+        frozen = json.loads(row["frozen"])
+        subject = frozen["request"].get("subject_ref") or {}
+        if (not set(frozen["bank_ids"]) <= banks
+                or any(subject.get(key) != value for key, value in data["subject_ref"].items())):
+            raise APIError("not_found")
+        record = json.loads(row["record"])
+        if decision["selected_candidate_id"] is not None and (
+            decision["selected_candidate_id"] != record["candidate_id"]
+            or record["disposition"] != "suggested"
+            or record["status"] != "complete"
+        ):
+            raise APIError("invalid_request")
+
+        for pointer in data["feedback"]:
+            receipt = conn.execute("""
+                SELECT f.body FROM feedback f
+                JOIN feedback_decisions fd ON fd.receipt_id = f.receipt_id
+                WHERE fd.decision_id = ? AND f.scope = ? AND f.project_id = ?
+                  AND f.receipt_id = ? AND f.event_id = ? AND f.revision = ?
+            """, (decision_id, caller.caller_scope, project_id, pointer["receipt_id"],
+                  pointer["event_id"], pointer["revision"])).fetchone()
+            if receipt is None:
+                raise APIError("not_found")
+            event = json.loads(receipt["body"])
+            if (event["kind"] != pointer["kind"] or any(event["subject_ref"].get(key) != value
+                    for key, value in data["subject_ref"].items())):
+                raise APIError("not_found")
+            if pointer["kind"] == "application" and data["application"] and (
+                data["application"]["effective_candidate_id"] != event["payload"]["effective_candidate_id"]
+            ):
+                raise APIError("invalid_request")
+
+    def _project(self, conn, row, as_of, caller):
+        data = json.loads(row["body"])
+        readable_banks = self.service_banks.intersection(caller.bank_ids)
+        data["case_refs"] = [case for case in data["case_refs"] if case["bank_id"] in readable_banks]
+        project_id = row["project_id"]
+        accepted = []
+        for pointer in data["feedback"]:
+            latest = conn.execute("""
+                SELECT max(revision) FROM feedback
+                WHERE scope = ? AND project_id = ? AND event_id = ?
+            """, (row["owner_scope"], project_id, pointer["event_id"])).fetchone()[0]
+            accepted.append({**pointer, "is_current": latest == pointer["revision"]})
+        received = {item["kind"] for item in accepted if item["is_current"]}
+        if data["decision"]["path"] != "service":
+            received.update(kind for kind in ("application", "result") if data[kind] is not None)
+        node = data["node"]
+        due = (node["reached_at"] is not None or
+               (node["recheck_at"] is not None and node["recheck_at"] <= as_of))
+        outstanding = [{**event, "due": due} for event in data["expected_events"]
+                       if event["kind"] not in received]
+        return {**data, "project_id": project_id, "received_at": row["received_at"],
+                "accepted_feedback": accepted, "outstanding_events": outstanding}
+
+    @staticmethod
+    def _require_read(caller, project_id):
+        permissions = caller.v2_grants.get(project_id, ())
+        require_project(caller, project_id, "audit" if "audit" in permissions else "read")
+
+    def get_registration(self, caller, project_id, registration_id, *, revision=None):
+        self._require_read(caller, project_id)
+        with self.store.transaction() as conn:
+            row = self._registration_row(conn, project_id, registration_id, revision=revision)
+            if row is None:
+                raise APIError("not_found")
+            return self._project(conn, row, now(), caller)
+
+    def list_registrations(self, caller, project_id, *, scene_id=None, limit=50, cursor=None,
+                           feedback_missing=None, sample_kind=None, scene_query=None):
+        self._require_read(caller, project_id)
+        if not 1 <= limit <= 100:
+            raise APIError("invalid_request")
+        as_of = now()
+        with self.store.transaction() as conn:
+            after = ("", "")
+            if cursor is not None:
+                anchor = conn.execute("""
+                    SELECT registered_at FROM v2_registrations WHERE project_id = ? AND registration_id = ?
+                """, (project_id, cursor)).fetchone()
+                if anchor is None:
+                    raise APIError("invalid_request")
+                after = (anchor["registered_at"], cursor)
+            items = []
+            next_cursor = None
+            for item in self._matching_registrations(
+                conn, caller, project_id, as_of, scene_id=scene_id, scene_query=scene_query,
+                sample_kind=sample_kind, feedback_missing=feedback_missing, after=after,
+            ):
+                if len(items) == limit:
+                    next_cursor = items[-1]["registration_id"]
+                    break
+                items.append(item)
+        return {"items": items, "next_cursor": next_cursor, "as_of": as_of}
+
+    def approval_targets(self, caller, project_id, *, scene_query=None, sample_kind=None, feedback_missing=None):
+        self._require_read(caller, project_id)
+        with self.store.transaction() as conn:
+            return [{"registration_id": item["registration_id"], "revision": item["revision"]}
+                    for item in self._matching_registrations(conn, caller, project_id, now(), scene_query=scene_query,
+                                                           sample_kind=sample_kind, feedback_missing=feedback_missing)]
+
+    def _matching_registrations(self, conn, caller, project_id, as_of, *, scene_id=None, scene_query=None,
+                                sample_kind=None, feedback_missing=None, after=("", "")):
+        scene_query = (scene_query or "").strip()
+        rows = conn.execute("""
+            SELECT r.project_id, r.owner_scope, v.received_at, v.body
+            FROM v2_registrations r
+            JOIN v2_registration_revisions v
+              ON (v.project_id, v.registration_id, v.revision) =
+                 (r.project_id, r.registration_id, r.latest_revision)
+            WHERE r.project_id = ? AND (? IS NULL OR r.scene_id = ?)
+              AND (? = '' OR instr(lower(r.scene_id), lower(?)) > 0)
+              AND (? IS NULL OR r.sample_kind = ?)
+              AND (r.registered_at, r.registration_id) > (?, ?)
+            ORDER BY r.registered_at, r.registration_id
+        """, (project_id, scene_id, scene_id, scene_query, scene_query, sample_kind, sample_kind, *after))
+        for row in rows:
+            item = self._project(conn, row, as_of, caller)
+            if feedback_missing is None or feedback_missing == any(event["due"] for event in item["outstanding_events"]):
+                yield item
+
+    def metrics(self, caller, project_id, *, start, end, scene_id=None, goal_id=None, scene_query=None):
+        require_project(caller, project_id, "read")
+        try:
+            start, end = timestamp(start), timestamp(end)
+        except (ValueError, TypeError):
+            raise APIError("invalid_request") from None
+        if start >= end:
+            raise APIError("invalid_request")
+        as_of = now()
+        scene_query = (scene_query or "").strip()
+        with self.store.transaction() as conn:
+            rows = conn.execute("""
+                SELECT r.root_registration_id, v.body
+                FROM v2_registrations r
+                JOIN v2_registration_revisions v
+                  ON (v.project_id, v.registration_id, v.revision) =
+                     (r.project_id, r.registration_id, r.latest_revision)
+                WHERE r.project_id = ? AND r.sample_kind = 'natural'
+                  AND (? IS NULL OR r.scene_id = ?) AND (? IS NULL OR r.goal_id = ?)
+                  AND (? = '' OR instr(lower(r.scene_id), lower(?)) > 0)
+            """, (project_id, scene_id, scene_id, goal_id, goal_id, scene_query, scene_query))
+            groups = summarize(rows, start, end)
+        return {"project_id": project_id, "start": start, "end": end, "as_of": as_of,
+                "scope": "synced_registrations", "groups": groups}

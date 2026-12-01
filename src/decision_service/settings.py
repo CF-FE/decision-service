@@ -2,11 +2,12 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator, model_validator
 
 Name = Annotated[str, StringConstraints(min_length=1, strip_whitespace=False, pattern=r"\S")]
+V2Permission = Literal["register", "read", "review", "audit", "curate"]
 
 
 class Caller(BaseModel):
@@ -14,6 +15,13 @@ class Caller(BaseModel):
     caller_scope: Name
     project_ids: list[Name]
     bank_ids: list[Name]
+    v2_grants: dict[Name, list[V2Permission]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_projects(self) -> Self:
+        if set(self.v2_grants) - set(self.project_ids):
+            raise ValueError("v2 grants require an existing project grant")
+        return self
 
 
 class HindsightOutcomeSource(BaseModel):
@@ -58,6 +66,9 @@ class Settings(BaseModel):
 
     db_path: Path = Path("decision-service.sqlite3")
     callers: dict[Name, Caller] = Field(default_factory=dict, repr=False)
+    v2_auditors: dict[Name, Name] = Field(default_factory=dict)
+    # Browser exchange credentials are separate from program and OAuth identities.
+    v2_web_logins: dict[Name, Caller] = Field(default_factory=dict, repr=False)
     service_bank_ids: list[Name] = Field(default_factory=list)
     default_banks: dict[Name, list[Name]] = Field(default_factory=dict)
     mcp_allowed_hosts: list[Name] = Field(default_factory=list)
@@ -73,6 +84,21 @@ class Settings(BaseModel):
     timeout_seconds: float = Field(default=15, gt=0)
     evidence_max_chars: int = Field(default=6000, gt=0)
     max_parallel_banks: int = Field(default=4, gt=0)
+
+    @model_validator(mode="after")
+    def validate_v2_identities(self) -> Self:
+        program_scopes = {c.caller_scope for c in self.callers.values()}
+        if self.callers.keys() & self.v2_web_logins.keys():
+            raise ValueError("dedicated credentials required for web access")
+        for token, caller in self.v2_web_logins.items():
+            if (len(token) < 32 or caller.caller_scope in program_scopes or caller.bank_ids
+                    or any(set(grants) - {"read", "review"} for grants in caller.v2_grants.values())):
+                raise ValueError("web credentials require an independent project reviewer")
+        for project, scope in self.v2_auditors.items():
+            if not any(c.caller_scope == scope and "audit" in c.v2_grants.get(project, [])
+                       for c in self.callers.values()):
+                raise ValueError("auditor assignment requires a matching project audit grant")
+        return self
 
     def outcome_caller(self, bank_id, source):
         matches = [caller for caller in self.callers.values() if caller.caller_scope == source.caller_scope

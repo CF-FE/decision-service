@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>项目决策复核 · Decision Service</title>
+  <link rel="stylesheet" href="./review.css">
+  <script src="./review.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell bar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">D</span><span>Decision Service</span></div>
+      <button type="button" id="signout" class="button secondary" hidden>退出登录</button>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="page-title"><h1>项目决策复核</h1></div>
+    <noscript><p class="notice error">启用 JavaScript 后即可使用决策复核工作台。</p></noscript>
+    <p id="global-status" class="notice" role="status" hidden></p>
+    <section id="login" class="login panel" aria-labelledby="login-title" hidden>
+      <h2 id="login-title">登录评审工作台</h2>
+      <form id="login-form" class="form-stack">
+        <label>Web 登录令牌<input id="token" type="password" required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <button type="submit" class="button primary">登录</button>
+      </form>
+    </section>
+
+    <div id="workspace" hidden>
+      <div class="controls">
+        <label class="project-label" for="project">项目</label>
+        <select id="project"></select>
+        <nav class="view-nav" aria-label="查看范围">
+          <button type="button" class="view-button" data-view="registrations" aria-pressed="true">决策登记</button>
+          <button type="button" class="view-button" data-view="audits" aria-pressed="false">审计与重点</button>
+        </nav>
+      </div>
+
+      <section id="metrics" class="metrics" aria-labelledby="metrics-title">
+        <div class="metrics-head">
+          <h2 id="metrics-title">项目指标</h2>
+          <label id="metric-group-label" hidden>统计分组<select id="metric-group"></select></label>
+          <span id="metrics-window"></span>
+        </div>
+        <div id="metric-grid" class="metric-grid" aria-live="polite"></div>
+      </section>
+      <p id="poll-status" class="notice" role="status" hidden></p>
+
+      <div class="workbench">
+        <section class="panel ledger" aria-labelledby="ledger-title">
+          <div class="panel-head"><h2 id="ledger-title">决策登记</h2><span id="row-count" role="status"></span></div>
+          <form id="registration-filters" class="filters" aria-label="登记筛选">
+            <label>场景<input name="scene_query" type="search" placeholder="输入场景关键词"></label>
+            <label>样本<select name="sample_kind"><option value="natural">自然登记</option><option value="exercise">演练</option><option value="">全部样本</option></select></label>
+            <label>回执<select name="feedback_missing"><option value="">全部回执状态</option><option value="true">到期待补</option><option value="false">无到期缺项</option></select></label>
+            <label>指标起始日期<input name="start" type="date" required></label>
+            <label>指标截止日期<input name="end" type="date" required></label>
+            <button type="submit" class="button secondary">筛选</button>
+          </form>
+          <div id="batch-panel" class="batch-panel" hidden>
+            <button type="button" id="approve-batch" class="button secondary" disabled>批量认可（0 条）</button>
+            <p id="batch-status" class="notice" role="status" hidden></p>
+            <div id="batch-result"></div>
+          </div>
+          <form id="audit-filters" class="filters" aria-label="审计筛选" hidden>
+            <label>场景<input name="scene_query" type="search" placeholder="输入场景关键词"></label>
+            <label>办理范围<select name="pending_only"><option value="">全部事项</option><option value="true">未办结</option></select></label>
+            <label>登记编号<input name="registration_id" placeholder="按原登记查找"></label>
+            <button type="submit" class="button secondary">筛选</button>
+          </form>
+          <div id="rows" aria-busy="false"></div>
+          <div class="pager"><button type="button" id="more" class="button secondary" hidden>加载更多</button></div>
+        </section>
+
+        <section class="panel dossier" aria-labelledby="dossier-title">
+          <div class="panel-head"><h2 id="dossier-title">详情</h2></div>
+          <div id="detail" class="detail" aria-busy="false"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form id="editor-form" class="form-stack">
+      <div class="dialog-head"><h2 id="editor-title"></h2><button type="button" id="close-editor" class="button secondary">取消</button></div>
+      <div id="editor-fields" class="form-stack"></div>
+      <p id="editor-status" class="notice" role="status" hidden></p>
+      <button type="submit" id="save-editor" class="button primary">保存意见</button>
+    </form>
+  </dialog>
+</body>
+</html>
