@@ -21,8 +21,11 @@ _SESSION_SECONDS = 8 * 3600
 def require_project(caller: Caller, project_id: str, permission: V2Permission, settings=None) -> None:
     if project_id in caller.project_ids and permission in caller.v2_grants.get(project_id, ()):
         return
-    if permission == "audit" and settings is not None and settings.workspace_audit_granted(caller, project_id):
-        return
+    if settings is not None:
+        if permission == "audit" and settings.workspace_audit_granted(caller, project_id):
+            return
+        if permission == "register" and settings.workspace_registration_granted(caller, project_id):
+            return
     raise APIError("forbidden_scope")
 
 
@@ -50,6 +53,7 @@ class ReviewSessions:
         self.store = store
         self.caller_for_bearer = caller_for_bearer
         self.directory = settings.audit_directory
+        self.registration_projects = settings.workspace_registration_projects
         self.logins = {_hash(token): caller for token, caller in settings.v2_web_logins.items()}
         self.project_names_path = settings.db_path.with_name("v2-project-names.json")
         with store.transaction(write=True) as conn:
@@ -115,8 +119,12 @@ class ReviewSessions:
 
         @app.get("/v2/projects")
         def projects(caller: Caller = Depends(self.authenticate)):
-            names = {**self.project_names(), **(self.directory() or {})}
+            registration_projects = self.registration_projects(caller)
+            names = {**self.project_names(), **(self.directory() or {}), **registration_projects}
+            grants = {project: set(permissions) for project, permissions in caller.v2_grants.items()}
+            for project in registration_projects:
+                grants.setdefault(project, set()).add("register")
             return {"caller_scope": caller.caller_scope,
-                    "projects": [{"project_id": p, "permissions": sorted(set(permissions)),
+                    "projects": [{"project_id": p, "permissions": sorted(permissions),
                                   **({"name": names[p]} if p in names else {})}
-                                 for p, permissions in sorted(caller.v2_grants.items()) if permissions]}
+                                 for p, permissions in sorted(grants.items()) if permissions]}

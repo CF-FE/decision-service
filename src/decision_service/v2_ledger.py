@@ -309,7 +309,7 @@ class V2Ledger:
                                 scene_query=scene_query)
 
     def register(self, caller, project_id, body: Registration):
-        require_project(caller, project_id, "register")
+        require_project(caller, project_id, "register", self.settings)
         if body.origin is not None and (
             body.origin.project_id != project_id or body.origin.issue_id != body.subject_ref.task_id
         ):
@@ -323,6 +323,7 @@ class V2Ledger:
         as_of = now()
         key = (project_id, body.registration_id)
         with self.store.transaction(write=True) as conn:
+            require_project(caller, project_id, "register", self.settings)
             current = self._registration_row(conn, *key)
             if current is not None and current["owner_scope"] != caller.caller_scope:
                 raise APIError("not_found")

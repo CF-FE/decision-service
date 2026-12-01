@@ -4,9 +4,9 @@ import re
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, StringConstraints, field_validator, model_validator
+from pydantic import AnyHttpUrl, AwareDatetime, BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, StringConstraints, field_validator, model_validator
 
-from .workspace_directory import load_directory, project_uuid
+from .workspace_directory import load_appointments, load_directory, project_uuid
 
 Name = Annotated[str, StringConstraints(min_length=1, strip_whitespace=False, pattern=r"\S")]
 V2Permission = Literal["register", "read", "review", "audit", "curate"]
@@ -20,6 +20,7 @@ class Caller(BaseModel):
     v1_enabled: bool = True
     v2_grants: dict[Name, list[V2Permission]] = Field(default_factory=dict)
     _oauth_principal: str | None = PrivateAttr(default=None)
+    _program_authenticated: bool = PrivateAttr(default=False)
 
     @model_validator(mode="after")
     def validate_projects(self) -> Self:
@@ -76,6 +77,28 @@ class WorkspaceAuditSettings(BaseModel):
         return overrides
 
 
+class WorkspaceRegistrationSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    workspace_id: str
+    source_user_id: str
+    active_after: AwareDatetime
+    existing_projects: frozenset[str]
+    excluded_projects: frozenset[str] = frozenset()
+    directory_path: Path
+    max_age_seconds: int = Field(default=600, ge=60, le=1800)
+
+    _source_ids = field_validator("workspace_id", "source_user_id")(project_uuid)
+
+    @model_validator(mode="after")
+    def validate_projects(self) -> Self:
+        for value in self.existing_projects | self.excluded_projects:
+            project_uuid(value)
+        if self.existing_projects & self.excluded_projects:
+            raise ValueError("registration project allow and exclude lists overlap")
+        return self
+
+
 class ManagedPollTarget(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     audit_id: str
@@ -120,6 +143,7 @@ class Settings(BaseModel):
     callers: dict[Name, Caller] = Field(default_factory=dict, repr=False)
     v2_auditors: dict[Name, Name] = Field(default_factory=dict)
     workspace_audit: WorkspaceAuditSettings | None = None
+    workspace_registration: WorkspaceRegistrationSettings | None = None
     managed_poll: ManagedPollSettings = Field(default_factory=ManagedPollSettings)
     # Browser exchange credentials are separate from program and OAuth identities.
     v2_web_logins: dict[Name, Caller] = Field(default_factory=dict, repr=False)
@@ -201,6 +225,55 @@ class Settings(BaseModel):
         route = self.audit_route(project_id, self.audit_directory() if directory is None else directory)
         return bool(route and route["caller_scope"] == caller.caller_scope
                     and route["source"] == ("workspace_default" if is_default else "workspace_override"))
+
+    def workspace_registration_state(self):
+        policy = self.workspace_registration
+        if policy is None:
+            return {"status": "disabled", "projects": {}}
+        snapshot = load_appointments(policy.directory_path, policy.workspace_id, policy.source_user_id,
+                                     policy.max_age_seconds)
+        if snapshot is None:
+            return {"status": "directory_unavailable", "projects": {
+                project: {"status": "pending_directory"} for project in sorted(policy.existing_projects)
+            }}
+        oauth_scopes = set(self.github_oauth.principals.values()) if self.github_oauth else set()
+        scopes = {}
+        for token, caller in self.callers.items():
+            scopes.setdefault(caller.caller_scope, []).append(token)
+        projects = {}
+        for project_id, project in snapshot.items():
+            scope = "multica-agent-" + project.lead_id if project.lead_type == "agent" and project.lead_id else None
+            tokens = scopes.get(scope, [])
+            if project_id in policy.excluded_projects:
+                status = "excluded_existing"
+            elif project.created_at is None:
+                status = "pending_creation_time"
+            elif (project_id not in policy.existing_projects
+                  and project.created_at <= policy.active_after):
+                status = "excluded_existing"
+            elif scope is None:
+                status = "pending_agent_appointment"
+            elif len(tokens) != 1 or scope in oauth_scopes or not tokens[0].startswith("mds_") or len(tokens[0]) < 50:
+                status = "pending_dedicated_identity"
+            else:
+                status = "granted"
+            row = {"name": project.name, "status": status}
+            if status == "granted":
+                row["caller_scope"] = scope
+            projects[project_id] = row
+        for project_id in policy.existing_projects - projects.keys():
+            projects[project_id] = {"status": "pending_not_visible"}
+        return {"status": "complete", "projects": projects}
+
+    def workspace_registration_projects(self, caller):
+        if (self.workspace_registration is None or not caller._program_authenticated
+                or caller._oauth_principal is not None or not caller.caller_scope.startswith("multica-agent-")):
+            return {}
+        return {project_id: row["name"] for project_id, row in self.workspace_registration_state()["projects"].items()
+                if row.get("caller_scope") == caller.caller_scope}
+
+    def workspace_registration_granted(self, caller, project_id):
+        return project_id in self.workspace_registration_projects(caller)
 
     def outcome_caller(self, bank_id, source):
         matches = [caller for caller in self.callers.values() if caller.v1_enabled and caller.caller_scope == source.caller_scope

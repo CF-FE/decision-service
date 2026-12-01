@@ -56,4 +56,12 @@ decision-feedback-evidence {"registration_id":"reg-cover-001","kind":"applicatio
 
 Dot 每轮先用相同 OAuth 身份调用 `list_v2_audit_projects`，逐个 UUID 调用原七项工具。运行器能取得该身份的受管访问令牌和 Multica 凭据时，可在上方命令中用 `--all-assigned-projects` 取代固定的 `--project-id`。云端连接用已有 OAuth 续期机制。目录不可用时，项目清单以 `workspace_directory.status=unavailable` 标明工作区部分未查全，仍返回该调用方已获准的显式项目。脚本完成这些项目后保留各自的报告，以非零退出码标明本轮工作区巡查不完整。目录恢复后按当前有效项目继续。原项目固定模式仍可用于专属 Bot 和隔离验收。
 
+### 原生 Agent 负责人登记授权
+
+同步器用同一凭据和双次完整分页校验原生 `created_at`、`lead_type` 和 `lead_id`，另写 `v2-workspace-directory-appointments.json`。两份文件的工作区、来源主体、刷新时间及项目名录须一致。同步器在读取上游期间保留仍有效的上一份快照，失败后清除任命快照，超期也暂停派生登记授权。遇到暂时拒绝的登记可以在刷新成功后用原操作 ID 重试。Dot 的巡查仍可使用其有效的项目名录。
+
+服务操作员在 `workspace_registration` 配置中指定 `workspace_id`、`source_user_id`、`directory_path`（原名录路径）、带时区的切换边界 `active_after`、显式纳入的既有项目 `existing_projects` 和本轮排除的既有项目 `excluded_projects`。自动范围是显式纳入的项目和原生创建时间严格晚于边界的项目，排除项目持续按 UUID 排除。`max_age_seconds` 默认 600。先部署支持任命快照的同步器并验证完整快照，再启用策略。切换时在同一配置更新内移交已确认的临时 `register`，保留独立人工授权。轮换项目负责人以刷新后的原生 Agent UUID 为准，只有匹配独立 `multica-agent-<UUID>` 程序身份才派生 v2 `register`。Web、OAuth、v1 项目和 bank 权限沿用既有授权。
+
+操作员可在服务有效配置及凭据环境下调用 `Settings.from_env().workspace_registration_state()` 查看各项目状态和已授予的身份；对应程序身份可通过 `GET /v2/projects` 核对自己的 `register`。若需回退，先在配置锁内移除 `workspace_registration` 并按上线记录恢复经确认的临时授权，再切回上一发布和同步器单元。已登记数据留在原账本，无需回退数据库。
+
 项目负责人确认专属 Bot 后，由 Decision Service 托管配置维护人将它的独立调用主体加入 `workspace_audit.overrides`，键为原生项目 UUID。专属路由按目录成员资格生效。为新 Bot 配置独立程序凭据和 `v1_enabled: false`，`project_ids`、`bank_ids` 和 `v2_grants` 可留空，审计授权由该覆盖授予。原来授权给其他业务的凭据继续沿原规则使用。原有 `v2_auditors` 专属指派与静态授权继续有效。项目从默认切至专属后，新审计交专属 Bot。未指派的旧审计由有效 Bot 首次签收时原子登记。有旧接收者的在途审计由该项目的复核人使用既有 `reassign` 操作改派，沿同一审计号和冻结交接号继续，原意见和各次签收保留。接任者核对已知的原线程投递；回包不明且当前 Multica 发送身份与冻结发送者不同的，保留欠项并请原发送者核证。

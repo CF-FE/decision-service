@@ -93,7 +93,9 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
             token_bytes = token.encode("utf-8")
             for known, caller in settings.callers.items():
                 if hmac.compare_digest(known.encode("utf-8"), token_bytes):
-                    return caller
+                    authenticated = caller.model_copy()
+                    authenticated._program_authenticated = True
+                    return authenticated
         return None
 
     def authenticate(authorization: Annotated[str | None, Header()] = None) -> Caller:

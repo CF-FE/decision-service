@@ -6,14 +6,16 @@ from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 PAGE_SIZE = 100
+NATIVE_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
 
 
 def project_uuid(value):
@@ -38,6 +40,24 @@ class Project(BaseModel):
         return name
 
 
+class Appointment(Project):
+    created_at: AwareDatetime | None = None
+    lead_type: str | None = None
+    lead_id: str | None = None
+
+    @field_validator("created_at", "lead_id", mode="wrap")
+    @classmethod
+    def valid_native_metadata(cls, value, handler, info):
+        try:
+            if info.field_name == "lead_id" and value is not None:
+                return project_uuid(value)
+            if info.field_name == "created_at" and (not isinstance(value, str) or not NATIVE_TIMESTAMP.fullmatch(value)):
+                return None
+            return handler(value)
+        except (ValueError, TypeError):
+            return None
+
+
 class Directory(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -53,6 +73,36 @@ class Directory(BaseModel):
         if len({project.project_id for project in self.projects}) != len(self.projects):
             raise ValueError("Duplicate directory project")
         return self
+
+
+class AppointmentDirectory(Directory):
+    projects: list[Appointment]
+
+
+def appointment_path(path):
+    return path.with_name(path.stem + "-appointments.json")
+
+
+def load_appointments(path, workspace_id, source_user_id, max_age_seconds):
+    try:
+        snapshot = AppointmentDirectory.model_validate_json(appointment_path(path).read_bytes())
+        names = Directory.model_validate_json(path.read_bytes())
+        if ((snapshot.workspace_id, snapshot.source_user_id, snapshot.fetched_at)
+                != (names.workspace_id, names.source_user_id, names.fetched_at)
+                or {p.project_id: p.name for p in snapshot.projects} != {p.project_id: p.name for p in names.projects}):
+            return None
+        fetched_at = datetime.fromtimestamp(snapshot.fetched_at, timezone.utc)
+        age = datetime.now(timezone.utc) - fetched_at
+        if (snapshot.workspace_id == workspace_id and snapshot.source_user_id == source_user_id
+                and timedelta(seconds=-5) <= age <= timedelta(seconds=max_age_seconds)):
+            # The snapshot records whole seconds; native creation can have fractional precision.
+            latest_creation = fetched_at + timedelta(seconds=1)
+            return {project.project_id: project.model_copy(update={"created_at": None})
+                    if project.created_at is not None and project.created_at >= latest_creation else project
+                    for project in snapshot.projects}
+    except (OSError, ValueError, OverflowError):
+        return None
+    return None
 
 
 def load_directory(path, workspace_id, max_age_seconds):
@@ -83,7 +133,11 @@ def list_native_projects(client, workspace_id):
         for item in items:
             if item["workspace_id"] != workspace_id:
                 raise ValueError("Directory returned a different workspace")
-            project = Project(project_id=item["id"], name=item["title"])
+            project = Appointment(
+                project_id=item["id"], name=item["title"], created_at=item.get("created_at"),
+                lead_type=item.get("lead_type") if isinstance(item.get("lead_type"), str) else None,
+                lead_id=item.get("lead_id"),
+            )
             if project.project_id in projects:
                 raise ValueError("Duplicate directory project")
             projects[project.project_id] = project
@@ -94,7 +148,7 @@ def list_native_projects(client, workspace_id):
             return projects
 
 
-def refresh(origin, workspace_id, expected_user_id, credential, output, *, allow_private_http=False, transport=None):
+def fetch_projects(origin, workspace_id, expected_user_id, credential, *, allow_private_http, transport):
     origin = origin.rstrip("/")
     url = urlsplit(origin)
     if (not url.hostname or url.scheme not in {"http", "https"} or url.path
@@ -119,9 +173,26 @@ def refresh(origin, workspace_id, expected_user_id, credential, output, *, allow
         second = list_native_projects(client, workspace_id)
         if first != second:
             raise ValueError("Multica directory changed during refresh")
-    snapshot = Directory(workspace_id=workspace_id, source_user_id=expected_user_id,
-                         fetched_at=int(datetime.now(timezone.utc).timestamp()),
-                         projects=[second[key] for key in sorted(second)])
+    return [second[key] for key in sorted(second)]
+
+
+def refresh(origin, workspace_id, expected_user_id, credential, output, *, allow_private_http=False, transport=None):
+    appointments = appointment_path(output)
+    try:
+        projects = fetch_projects(origin, workspace_id, expected_user_id, credential,
+                                  allow_private_http=allow_private_http, transport=transport)
+        scope = {"workspace_id": workspace_id, "source_user_id": expected_user_id,
+                 "fetched_at": int(datetime.now(timezone.utc).timestamp())}
+        snapshot = Directory(**scope, projects=[Project(project_id=p.project_id, name=p.name) for p in projects])
+        write_snapshot(output, snapshot)
+        write_snapshot(appointments, AppointmentDirectory(**scope, projects=projects))
+    except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError):
+        appointments.unlink(missing_ok=True)
+        raise
+    return {**scope, "projects": len(projects)}
+
+
+def write_snapshot(output, snapshot):
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=output.parent, mode="w", delete=False) as stream:
@@ -134,8 +205,6 @@ def refresh(origin, workspace_id, expected_user_id, credential, output, *, allow
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    return {"workspace_id": workspace_id, "source_user_id": expected_user_id,
-            "projects": len(snapshot.projects), "fetched_at": snapshot.fetched_at}
 
 
 def main(argv=None):

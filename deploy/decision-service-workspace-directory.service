@@ -12,6 +12,7 @@ LoadCredential=multica-project-read:/etc/multica-backend/multica-pat
 StateDirectory=decision-service-directory
 StateDirectoryMode=0750
 ExecStart=/opt/decision-service/current/.venv/bin/python -B -m decision_service.workspace_directory --origin ${MULTICA_DIRECTORY_ORIGIN} --workspace-id ${MULTICA_DIRECTORY_WORKSPACE_ID} --expected-user-id ${MULTICA_DIRECTORY_EXPECTED_USER_ID} --credential-file %d/multica-project-read --output /var/lib/decision-service-directory/v2-workspace-directory.json $MULTICA_DIRECTORY_HTTP_OPTION
+ExecStopPost=/bin/sh -c 'if [ "$$SERVICE_RESULT" != success ]; then exec /usr/bin/rm -f /var/lib/decision-service-directory/v2-workspace-directory-appointments.json; fi'
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
