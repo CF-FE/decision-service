@@ -99,6 +99,18 @@ class WorkspaceRegistrationSettings(BaseModel):
         return self
 
 
+class WorkspaceWebReviewSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    caller_scope: Name
+    workspace_id: str
+    source_user_id: str
+    directory_path: Path
+    max_age_seconds: int = Field(default=600, ge=60, le=1800)
+
+    _source_ids = field_validator("workspace_id", "source_user_id")(project_uuid)
+
+
 class ManagedPollTarget(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     audit_id: str
@@ -147,6 +159,7 @@ class Settings(BaseModel):
     managed_poll: ManagedPollSettings = Field(default_factory=ManagedPollSettings)
     # Browser exchange credentials are separate from program and OAuth identities.
     v2_web_logins: dict[Name, Caller] = Field(default_factory=dict, repr=False)
+    workspace_web_review: WorkspaceWebReviewSettings | None = None
     service_bank_ids: list[Name] = Field(default_factory=list)
     default_banks: dict[Name, list[Name]] = Field(default_factory=dict)
     mcp_allowed_hosts: list[Name] = Field(default_factory=list)
@@ -172,6 +185,10 @@ class Settings(BaseModel):
             if (len(token) < 32 or caller.caller_scope in program_scopes or caller.bank_ids
                     or any(set(grants) - {"read", "review"} for grants in caller.v2_grants.values())):
                 raise ValueError("web credentials require an independent project reviewer")
+        if (web_review := self.workspace_web_review) and sum(
+            caller.caller_scope == web_review.caller_scope for caller in self.v2_web_logins.values()
+        ) != 1:
+            raise ValueError("workspace web review requires exactly one existing browser login")
         for project, scope in self.v2_auditors.items():
             if not any(c.caller_scope == scope and "audit" in c.v2_grants.get(project, [])
                        for c in self.callers.values()):
@@ -189,6 +206,15 @@ class Settings(BaseModel):
         elif self.managed_poll.write_mode != "disabled":
             raise ValueError("managed poll writes require the enrolled workspace OAuth identity")
         return self
+
+    def workspace_web_reviewer(self, caller):
+        policy = self.workspace_web_review
+        if policy is None or caller.caller_scope != policy.caller_scope:
+            return caller
+        projects = load_directory(policy.directory_path, policy.workspace_id, policy.max_age_seconds,
+                                  source_user_id=policy.source_user_id) or {}
+        return caller.model_copy(update={"project_ids": list(projects),
+                                         "v2_grants": {key: ["read", "review"] for key in projects}})
 
     def audit_directory(self):
         policy = self.workspace_audit

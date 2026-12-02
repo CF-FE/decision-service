@@ -105,11 +105,13 @@ def load_appointments(path, workspace_id, source_user_id, max_age_seconds):
     return None
 
 
-def load_directory(path, workspace_id, max_age_seconds):
+def load_directory(path, workspace_id, max_age_seconds, *, source_user_id=None):
     try:
         snapshot = Directory.model_validate_json(path.read_bytes())
         age = datetime.now(timezone.utc) - datetime.fromtimestamp(snapshot.fetched_at, timezone.utc)
-        if snapshot.workspace_id == workspace_id and timedelta(seconds=-5) <= age <= timedelta(seconds=max_age_seconds):
+        if (snapshot.workspace_id == workspace_id
+                and (source_user_id is None or snapshot.source_user_id == source_user_id)
+                and timedelta(seconds=-5) <= age <= timedelta(seconds=max_age_seconds)):
             return {project.project_id: project.name for project in snapshot.projects}
     except (OSError, ValueError, OverflowError):
         return None

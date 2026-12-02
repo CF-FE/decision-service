@@ -58,6 +58,8 @@ uv run --locked --with 'playwright>=1.59,<2' python -B tests/integration/verify_
 
 复核工作台按当前项目权限显示项目原名。由已有 Multica CLI 登录身份执行 `python -B deploy/sync-project-names.py --workspace "$WORKSPACE_ID" --project "$PROJECT_ID" --output ./v2-project-names.json`，可重复给出 `--project`。脚本逐项核对返回的 workspace/project UUID，并整体写出可信名称。把输出原子安装在服务 SQLite 同目录，文件名保持 `v2-project-names.json`，供服务账号只读。刷新浏览器即重新取名。同步失败保留已发布文件，缺少可读名称时展示项目 ID。
 
+在腾讯 `cloud-work` 启用工作区审阅时，为一个已有的独立 Web 登录设置 `workspace_web_review`。配置含 `caller_scope`、`workspace_id`、`source_user_id` 和原受管项目名录的 `directory_path`。使用原登录令牌及 Cookie。每次请求只从新鲜且工作区与来源均匹配的名录取得活动项目的 `read`、`review`。审阅写事务取得锁后再次核对范围。项目从活动名录移出或名录过期时，派生权限随之失效。`max_age_seconds` 默认为 600 秒。回退时移除此配置，恢复该登录的原静态项目范围。其他身份沿用各自原授权。
+
 脚本启动临时 HTTPS 服务和 SQLite，用合成凭据登录，在浏览器核对跨项目拒权、自然样本翻页、三轮提交，以及认可整改与不认可后经 Dot 回件确定留档两种终审路径。原卡写回依赖独立的网关演练。最后验证 390 像素视口的列堆叠、横向溢出和退出后的读权撤销。`--artifacts` 可将截图写到指定临时目录。测试浏览器单次接受回环服务的自签证书。
 
 ### 受管服务发布前核对

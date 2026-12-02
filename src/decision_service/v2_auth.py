@@ -54,6 +54,7 @@ class ReviewSessions:
         self.caller_for_bearer = caller_for_bearer
         self.directory = settings.audit_directory
         self.registration_projects = settings.workspace_registration_projects
+        self.workspace_web_reviewer = settings.workspace_web_reviewer
         self.logins = {_hash(token): caller for token, caller in settings.v2_web_logins.items()}
         self.project_names_path = settings.db_path.with_name("v2-project-names.json")
         with store.transaction(write=True) as conn:
@@ -87,7 +88,7 @@ class ReviewSessions:
         caller = self.logins.get(row["login_digest"]) if row else None
         if caller is None:
             raise APIError("unauthenticated")
-        return caller
+        return self.workspace_web_reviewer(caller)
 
     def mount(self, app):
         @app.post("/v2/session")

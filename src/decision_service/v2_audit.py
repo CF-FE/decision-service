@@ -273,6 +273,7 @@ class V2Audit:
         request_digest = _digest(["approve_batch", batch] if archive_scope is None else
                                  ["approve_batch", batch, archive_scope])
         with self.store.transaction(write=True) as conn:
+            require_project(self.settings.workspace_web_reviewer(caller), project_id, "review")
             previous = self._previous(conn, project_id, actor, request_op, request_digest) if request_op else None
             replay = previous is not None
             moved = set(previous.get("scope_changed", ())) if replay else set()
@@ -330,6 +331,8 @@ class V2Audit:
         if human != (data["opinion"] is not None):
             raise APIError("invalid_request")
         with self.store.transaction(write=True) as conn:
+            if human:
+                require_project(self.settings.workspace_web_reviewer(caller), project_id, "review")
             return self._view(self._open_audit(conn, caller, project_id, data), caller)
 
     def _open_audit(self, conn, caller, project_id, data):
@@ -398,6 +401,8 @@ class V2Audit:
         operation_id = wire["operation_id"]
         request_digest = _digest(["advance", audit_id, {**wire, "data": data}])
         with self.store.transaction(write=True) as conn:
+            if permission == "review":
+                require_project(self.settings.workspace_web_reviewer(caller), project_id, "review")
             audit = self._read(conn, project_id, audit_id)
             unassigned_claim = (self.settings.workspace_audit is not None and action == "claim"
                                 and audit["assigned_to"] is None and _requires_attention(audit))
