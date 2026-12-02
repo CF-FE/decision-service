@@ -166,11 +166,11 @@ class DecisionOutcomes:
 
         @app.get(use_path)
         def outcome_use(project_id: str, registration_id: RegistrationID, caller: Auth):
-            owner = self._read_owner(caller, project_id)
+            owner, _ = self._read_access(caller, project_id)
             with self.store.transaction() as conn:
                 if owner:
                     row = self._owned_registration(conn, caller, project_id, registration_id)
-                    self._require_pilot_sample(json.loads(row["body"]))
+                    self._require_pilot_sample(self._require_pilot(caller, project_id), json.loads(row["body"]))
                 use = self._use_row(conn, (project_id, registration_id))
                 if use is None:
                     raise APIError("not_found")
@@ -192,42 +192,59 @@ class DecisionOutcomes:
         return row
 
     def _require_pilot(self, caller, project_id):
-        policy = self.settings.decision_outcome_pilot
-        if (policy is None or project_id != policy.project_id or caller.caller_scope != policy.caller_scope
-                or not caller._program_authenticated or caller._oauth_principal is not None):
+        windows = tuple(window for window in self.settings.outcome_windows
+                        if (window.project_id, window.caller_scope) == (project_id, caller.caller_scope))
+        if not windows or not caller._program_authenticated or caller._oauth_principal is not None:
             raise APIError("forbidden_scope")
         require_project(caller, project_id, "register", self.settings)
+        return windows
 
-    def _require_pilot_sample(self, sample):
-        policy = self.settings.decision_outcome_pilot
-        if (sample["scene_id"], sample["sample_kind"]) != (policy.scene_id, policy.sample_kind):
-            raise APIError("forbidden_scope")
+    @staticmethod
+    def _require_pilot_sample(windows, sample):
+        for window in windows:
+            if (sample["scene_id"], sample["sample_kind"]) == (window.scene_id, window.sample_kind):
+                return window
+        raise APIError("forbidden_scope")
 
-    def _require_new_sample(self, sample, first_received_at):
-        self._require_pilot_sample(sample)
-        boundary = timestamp(self.settings.decision_outcome_pilot.active_after.isoformat())
+    @staticmethod
+    def _require_new_sample(window, sample, first_received_at):
+        boundary = timestamp(window.active_after.isoformat())
         if sample["registered_at"] < boundary or timestamp(first_received_at) < boundary:
             raise APIError("forbidden_scope")
 
-    def _read_owner(self, caller, project_id):
+    def _is_project_reader(self, caller, project_id):
+        reader = self.settings.decision_outcome_project_reader
+        return (reader is not None and (project_id, caller.caller_scope) == (reader.project_id, reader.caller_scope)
+                and self.settings.workspace_registration_granted(caller, project_id))
+
+    def _read_access(self, caller, project_id, *, direct_results=False):
         try:
             require_audit_read(caller, project_id, self.settings)
         except APIError as error:
             if error.code != "forbidden_scope":
                 raise
+            if direct_results and self._is_project_reader(caller, project_id):
+                return None, True
             self._require_pilot(caller, project_id)
-            return caller.caller_scope
-        return None
+            return caller.caller_scope, False
+        return None, False
+
+    @staticmethod
+    def _visible_target(target, *, limited, own):
+        # An implicit target copies the registration's general evidence list.
+        if limited and not own and target["source"] == "registration":
+            return {**target, "evidence_refs": []}
+        return target
 
     def freeze(self, caller, project_id, registration_id, body):
         self._require_pilot(caller, project_id)
         encoded = self._encode(body)
         key = project_id, registration_id
         with self.store.transaction(write=True) as conn:
-            self._require_pilot(caller, project_id)
+            windows = self._require_pilot(caller, project_id)
             row = self._owned_registration(conn, caller, *key)
             registration = json.loads(row["body"])
-            self._require_pilot_sample(registration)
+            window = self._require_pilot_sample(windows, registration)
             old = conn.execute("""
                 SELECT request, body FROM v2_decision_outcome_targets
                 WHERE project_id=? AND registration_id=?
@@ -243,7 +260,7 @@ class DecisionOutcomes:
             """, key).fetchone():
                 raise APIError("revision_conflict")
             first = self._owned_registration(conn, caller, *key, revision=1)
-            self._require_new_sample(registration, first["received_at"])
+            self._require_new_sample(window, registration, first["received_at"])
             goal, node = registration["goal"], registration["node"]
             frozen_at = now()
             if registration["registered_at"] > frozen_at:
@@ -292,9 +309,9 @@ class DecisionOutcomes:
         encoded = self._encode(body)
         key = project_id, registration_id
         with self.store.transaction(write=True) as conn:
-            self._require_pilot(caller, project_id)
+            windows = self._require_pilot(caller, project_id)
             current = self._owned_registration(conn, caller, *key)
-            self._require_pilot_sample(json.loads(current["body"]))
+            self._require_pilot_sample(windows, json.loads(current["body"]))
             row = conn.execute("""
                 SELECT body FROM v2_decision_outcome_targets WHERE project_id=? AND registration_id=?
             """, key).fetchone()
@@ -419,10 +436,9 @@ class DecisionOutcomes:
             effective = withdrawal or latest
             status = effective["outcome"] if effective else "pending"
         decisive = effective if status in TERMINAL else None
-        policy = self.settings.decision_outcome_pilot
-        eligible = decisive is not None and policy is not None and (
+        eligible = decisive is not None and any((
             target["project_id"], target["scene_id"], target["sample_kind"]
-        ) == (policy.project_id, policy.scene_id, policy.sample_kind)
+        ) == (window.project_id, window.scene_id, window.sample_kind) for window in self.settings.outcome_windows)
         return {"target": target, "status": status, "latest": latest, "effective": effective, "decisive": decisive,
                 "latest_recorded_revision": observations[0]["revision"] if observations else 0,
                 "reference": self._reference(decisive) if eligible else None,
@@ -430,19 +446,21 @@ class DecisionOutcomes:
                 "conflicting_references": [self._reference(item) for item in frontier] if status == "conflict" else []}
 
     def read(self, caller, project_id, registration_id, *, revision=None):
-        owner = self._read_owner(caller, project_id)
+        owner, limited = self._read_access(caller, project_id, direct_results=True)
         key = project_id, registration_id
         with self.store.transaction() as conn:
             if owner:
                 registration = json.loads(self._owned_registration(conn, caller, *key)["body"])
-                self._require_pilot_sample(registration)
+                self._require_pilot_sample(self._require_pilot(caller, project_id), registration)
             row = conn.execute("""
                 SELECT body FROM v2_decision_outcome_targets WHERE project_id=? AND registration_id=?
             """, key).fetchone()
             if row is None:
                 raise APIError("not_found")
-            target = json.loads(row["body"])
-            registration = json.loads(V2Ledger._registration_row(conn, *key)["body"])
+            current = V2Ledger._registration_row(conn, *key)
+            target = self._visible_target(json.loads(row["body"]), limited=limited,
+                                          own=current["owner_scope"] == caller.caller_scope)
+            registration = json.loads(current["body"])
             observations = self._observations(conn, key)
             projected = self._project(target, registration, observations)
             if revision is not None:
@@ -460,12 +478,13 @@ class DecisionOutcomes:
             return projected
 
     def search(self, caller, project_id, scene_id, sample_kind, limit, cursor):
-        owner = self._read_owner(caller, project_id)
+        owner, limited = self._read_access(caller, project_id, direct_results=True)
         if owner:
-            self._require_pilot_sample({"scene_id": scene_id, "sample_kind": sample_kind})
+            self._require_pilot_sample(self._require_pilot(caller, project_id),
+                                       {"scene_id": scene_id, "sample_kind": sample_kind})
         with self.store.transaction() as conn:
             rows = conn.execute("""
-                SELECT r.registration_id, target.body AS target, active.body AS registration
+                SELECT r.registration_id, r.owner_scope, target.body AS target, active.body AS registration
                 FROM v2_registrations AS r
                 JOIN v2_decision_outcome_targets AS target USING (project_id, registration_id)
                 JOIN v2_registration_revisions AS active
@@ -484,8 +503,11 @@ class DecisionOutcomes:
                     ORDER BY registration_id, revision DESC
                 """, (project_id, *by_registration)):
                     by_registration[item["registration_id"]].append(json.loads(item["body"]))
-            return {"items": [self._project(json.loads(row["target"]), json.loads(row["registration"]),
-                                            by_registration[row["registration_id"]]) for row in rows[:limit]],
+            return {"items": [self._project(
+                self._visible_target(json.loads(row["target"]), limited=limited,
+                                     own=row["owner_scope"] == caller.caller_scope),
+                json.loads(row["registration"]), by_registration[row["registration_id"]]
+            ) for row in rows[:limit]],
                     "next_cursor": rows[limit - 1]["registration_id"] if len(rows) > limit else None}
 
     @staticmethod
@@ -502,16 +524,21 @@ class DecisionOutcomes:
         if key == source_key:
             raise APIError("invalid_request")
         with self.store.transaction(write=True) as conn:
-            self._require_pilot(caller, project_id)
+            windows = self._require_pilot(caller, project_id)
             consumer = self._owned_registration(conn, caller, *key, revision=body.registration_revision)
             snapshot = json.loads(consumer["body"])
-            self._require_pilot_sample(snapshot)
+            window = self._require_pilot_sample(windows, snapshot)
             old = self._use_row(conn, key)
             if old is not None:
                 if old["request"] != encoded:
                     raise APIError("revision_conflict")
                 return {"use": json.loads(old["body"]), "duplicate": True}
-            source = self._owned_registration(conn, caller, *source_key)
+            if self._is_project_reader(caller, project_id):
+                source = V2Ledger._registration_row(conn, *source_key)
+                if source is None:
+                    raise APIError("not_found")
+            else:
+                source = self._owned_registration(conn, caller, *source_key)
             target = conn.execute("""
                 SELECT body FROM v2_decision_outcome_targets WHERE project_id=? AND registration_id=?
             """, source_key).fetchone()
@@ -527,7 +554,7 @@ class DecisionOutcomes:
                 raise APIError("revision_conflict")
             observation = state["decisive"]
             first = self._owned_registration(conn, caller, *key, revision=1)
-            self._require_new_sample(snapshot, first["received_at"])
+            self._require_new_sample(window, snapshot, first["received_at"])
             used_at = now()
             source_received_at = observation["recorded_at"]
             if (not observation["verification"]["occurred_at"] <= source_received_at

@@ -2,15 +2,20 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from datetime import datetime
+import json
 from threading import Barrier
+from time import time
 
 import pytest
 
 from decision_service import v2_decision_outcomes, v2_ledger
 from decision_service.app import create_app
 from decision_service.settings import Settings
+from decision_service.workspace_directory import appointment_path
 from test_service import evaluate, provider_choice, request, workflow
 from test_v2_ledger import PROJECT_ID, REGISTRATIONS, ROOT, auth, example
+from test_workspace_registration import A, FIRST, NEXT, USER, WS
 
 
 OTHER_PROJECT = "20000000-0000-4000-8000-000000000002"
@@ -680,3 +685,107 @@ def test_pilot_bounds_and_stop_preserve_original_history(cover_review):
     assert response(scoped, "GET", url)["status"] == "pending"
     scoped_off = create_app(after.model_copy(update={"decision_outcome_pilot": None}))
     response(scoped_off, "GET", url, status=403)
+
+
+def test_project_outcome_reader_can_use_another_author_without_general_read_or_write(cover_review):
+    settings, _, original, adopted, revised, advance_clock = cover_review
+    author_settings = settings.model_copy(update={
+        "decision_outcome_pilot": settings.decision_outcome_pilot.model_copy(update={"caller_scope": "other-executor"})
+    })
+    author = create_app(author_settings)
+    register(author, original, token=OTHER_EXECUTOR)
+    resource = outcome_url(original)
+    body = {"registration_revision": 1}
+    response(author, "POST", resource + "/target", OTHER_EXECUTOR, json=body)
+    advance_clock(AFTER_CHECKS)
+    register(author, adopted, token=OTHER_EXECUTOR)
+    register(author, revised, token=OTHER_EXECUTOR)
+    observation_body = observation(adopted, revised)
+    expected = response(author, "POST", resource + "/observations", OTHER_EXECUTOR,
+                        json=observation_body)["observation"]
+
+    scope = "multica-agent-" + FIRST
+    settings = settings.model_copy(deep=True)
+    settings.callers[A] = settings.callers.pop(EXECUTOR).model_copy(update={"caller_scope": scope, "v2_grants": {}})
+    window = settings.decision_outcome_pilot.model_copy(update={"caller_scope": scope})
+    directory = settings.db_path.with_name("directory.json")
+    settings = Settings.model_validate({
+        **settings.model_dump(),
+        "decision_outcome_pilot": window,
+        "decision_outcome_project_reader": {"project_id": PROJECT_ID, "caller_scope": scope},
+        "workspace_registration": {"workspace_id": WS, "source_user_id": USER, "directory_path": directory,
+                                   "active_after": "2026-12-01T00:00:00Z", "existing_projects": [PROJECT_ID]},
+    })
+
+    def appoint(lead):
+        stamp = {"workspace_id": WS, "source_user_id": USER, "fetched_at": int(time())}
+        project = {"project_id": PROJECT_ID, "name": "fixture"}
+        directory.write_text(json.dumps({**stamp, "projects": [project]}))
+        appointment_path(directory).write_text(json.dumps({**stamp, "projects": [
+            {**project, "created_at": "2026-11-30T00:00:00Z", "lead_type": "agent", "lead_id": lead}
+        ]}))
+
+    appoint(FIRST)
+    app = create_app(settings)
+    [hit] = response(app, "GET", SCENE_READBACK, A, params={"scene_id": original["scene_id"]})["items"]
+    assert hit["decisive"] == expected and hit["eligible_for_reuse"]
+    assert hit["target"]["evidence_refs"] == []
+    assert response(app, "GET", resource + "/observations/1", A)["observation"] == expected
+    assert response(app, "GET", resource + "/observations/1", A)["target"]["evidence_refs"] == []
+    assert response(app, "GET", resource, OTHER_EXECUTOR)["target"]["evidence_refs"] == original["evidence_refs"]
+    assert response(app, "GET", SCENE_READBACK, A, params={"scene_id": "unopened.scene"})["items"] == []
+    response(app, "GET", REGISTRATIONS, A, status=403)
+    response(app, "GET", f"{REGISTRATIONS}/{original['registration_id']}", A, status=403)
+    response(app, "GET", resource.removesuffix("/outcome") + "/outcome-uses", A, status=404)
+    response(app, "GET", f"/v2/projects/{OTHER_PROJECT}/decision-outcomes", A, status=403,
+             params={"scene_id": original["scene_id"]})
+    response(app, "POST", resource + "/target", A, status=404, json=body)
+    response(app, "POST", resource + "/observations", A, status=404, json=observation_body)
+    response(app, "POST", resource + "/observations", OTHER_EXECUTOR, status=403, json=observation_body)
+
+    consumer = {**original, "registration_id": "new-owner-consumer", "registered_at": "2026-12-01T01:51:00Z",
+                "subject_ref": {**original["subject_ref"], "unit_id": "cross-author-consumer"}}
+    advance_clock(consumer["registered_at"])
+    register(app, consumer, token=A)
+    use_path = outcome_url(consumer).removesuffix("/outcome") + "/outcome-uses"
+    use = {"registration_revision": 1, "source_registration_id": original["registration_id"],
+           "source_observation_revision": 1, "applied_effect": "更换执行候选"}
+    closed_read = create_app(settings.model_copy(update={"decision_outcome_project_reader": None}))
+    response(closed_read, "POST", use_path, A, status=404, json=use)
+    response(closed_read, "GET", resource, A, status=404)
+    response(app, "POST", use_path, A, status=409, json={**use, "source_observation_revision": 2})
+    response(app, "POST", resource.removesuffix("/outcome") + "/outcome-uses", A, status=400, json=use)
+    saved = response(app, "POST", use_path, A, json=use)["use"]
+    assert saved["declared_by"] == scope and saved["source_reference"] == hit["reference"]
+    assert response(app, "GET", use_path, A)["use"] == saved
+    assert response(app, "POST", use_path, A, json=use)["duplicate"]
+    appoint(NEXT)
+    response(app, "GET", resource, A, status=403)
+    response(app, "POST", use_path, A, status=403, json=use)
+
+
+def test_audio_write_window_has_a_separate_start_and_can_close_without_cover(cover_review):
+    settings, _, original, _, _, advance_clock = cover_review
+    audio = settings.decision_outcome_pilot.model_copy(update={
+        "scene_id": "audio.targeted-rework",
+        "active_after": datetime.fromisoformat("2026-12-01T01:15:00Z"),
+    })
+    expanded = settings.model_copy(update={"decision_outcome_pilots": (audio,)})
+    app = create_app(expanded)
+    body = {"registration_revision": 1}
+    register(app, original)
+    response(app, "POST", outcome_url(original) + "/target", json=body)
+    for ident, when, status in (("audio-existing", REGISTERED, 403),
+                                ("audio-early-received", "2026-12-01T01:16:00Z", 403),
+                                ("audio-new", "2026-12-01T01:16:00Z", 200)):
+        if ident == "audio-new":
+            advance_clock(when)
+        candidate = {**original, "scene_id": audio.scene_id, "registration_id": ident, "registered_at": when,
+                     "subject_ref": {**original["subject_ref"], "unit_id": ident}}
+        register(app, candidate)
+        response(app, "POST", outcome_url(candidate) + "/target", status=status, json=body)
+    target = outcome_url(candidate)
+    closed_audio = create_app(settings)
+    response(closed_audio, "POST", target + "/target", status=403, json=body)
+    assert response(closed_audio, "GET", target, READER)["status"] == "pending"
+    assert response(closed_audio, "POST", outcome_url(original) + "/target", json=body)["duplicate"]

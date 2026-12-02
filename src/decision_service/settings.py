@@ -111,16 +111,18 @@ class WorkspaceWebReviewSettings(BaseModel):
     _source_ids = field_validator("workspace_id", "source_user_id")(project_uuid)
 
 
-class DecisionOutcomePilotSettings(BaseModel):
+class DecisionOutcomeProjectReader(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     project_id: str
-    scene_id: Name
     caller_scope: Name
+    _project_uuid = field_validator("project_id")(project_uuid)
+
+
+class DecisionOutcomePilotSettings(DecisionOutcomeProjectReader):
+    scene_id: Name
     active_after: AwareDatetime
     sample_kind: Literal["natural", "exercise"] = "natural"
-
-    _project_uuid = field_validator("project_id")(project_uuid)
 
 
 class ManagedPollTarget(BaseModel):
@@ -169,6 +171,8 @@ class Settings(BaseModel):
     workspace_audit: WorkspaceAuditSettings | None = None
     workspace_registration: WorkspaceRegistrationSettings | None = None
     decision_outcome_pilot: DecisionOutcomePilotSettings | None = None
+    decision_outcome_pilots: tuple[DecisionOutcomePilotSettings, ...] = ()
+    decision_outcome_project_reader: DecisionOutcomeProjectReader | None = None
     managed_poll: ManagedPollSettings = Field(default_factory=ManagedPollSettings)
     # Browser exchange credentials are separate from program and OAuth identities.
     v2_web_logins: dict[Name, Caller] = Field(default_factory=dict, repr=False)
@@ -202,11 +206,17 @@ class Settings(BaseModel):
             caller.caller_scope == web_review.caller_scope for caller in self.v2_web_logins.values()
         ) != 1:
             raise ValueError("workspace web review requires exactly one existing browser login")
-        if pilot := self.decision_outcome_pilot:
-            oauth_scopes = set(self.github_oauth.principals.values()) if self.github_oauth else set()
-            if (sum(caller.caller_scope == pilot.caller_scope for caller in self.callers.values()) != 1
-                    or pilot.caller_scope in oauth_scopes):
-                raise ValueError("decision outcome pilot requires one independent program identity")
+        outcome_windows = self.outcome_windows
+        if len({(window.project_id, window.scene_id, window.sample_kind) for window in outcome_windows}) != len(outcome_windows):
+            raise ValueError("decision outcome write windows must be unique per project, scene and sample kind")
+        outcome_scopes = {window.caller_scope for window in outcome_windows}
+        if reader := self.decision_outcome_project_reader:
+            outcome_scopes.add(reader.caller_scope)
+        oauth_scopes = set(self.github_oauth.principals.values()) if self.github_oauth else set()
+        if outcome_scopes & oauth_scopes or any(
+            sum(caller.caller_scope == scope for caller in self.callers.values()) != 1 for scope in outcome_scopes
+        ):
+            raise ValueError("decision outcome access requires independent program identities")
         for project, scope in self.v2_auditors.items():
             if not any(c.caller_scope == scope and "audit" in c.v2_grants.get(project, [])
                        for c in self.callers.values()):
@@ -318,6 +328,11 @@ class Settings(BaseModel):
 
     def workspace_registration_granted(self, caller, project_id):
         return project_id in self.workspace_registration_projects(caller)
+
+    @property
+    def outcome_windows(self):
+        legacy = (self.decision_outcome_pilot,) if self.decision_outcome_pilot is not None else ()
+        return legacy + self.decision_outcome_pilots
 
     def outcome_caller(self, bank_id, source):
         matches = [caller for caller in self.callers.values() if caller.v1_enabled and caller.caller_scope == source.caller_scope
