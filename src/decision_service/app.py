@@ -27,6 +27,7 @@ from . import v2_web
 from .v2_audit import V2Audit
 from .v2_auth import ReviewSessions
 from .v2_cases import V2Cases
+from .v2_decision_outcomes import DecisionOutcomes
 from .v2_ledger import V2Ledger
 from .v2_polls import V2Polls
 
@@ -413,6 +414,7 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
     ledger = V2Ledger(store, settings)
     ledger.initialize()
     ledger.mount(app, sessions.authenticate)
+    DecisionOutcomes(store, settings).mount(app, sessions.authenticate)
     audits = V2Audit(store, settings, ledger)
     audits.initialize()
     audits.mount(app, sessions.authenticate)

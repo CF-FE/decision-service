@@ -1,0 +1,682 @@
+"""Service-level tests of action outcomes using an isolated cover-review ledger."""
+
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from threading import Barrier
+
+import pytest
+
+from decision_service import v2_decision_outcomes, v2_ledger
+from decision_service.app import create_app
+from decision_service.settings import Settings
+from test_service import evaluate, provider_choice, request, workflow
+from test_v2_ledger import PROJECT_ID, REGISTRATIONS, ROOT, auth, example
+
+
+OTHER_PROJECT = "20000000-0000-4000-8000-000000000002"
+REGISTERED = "2026-12-01T01:00:00Z"
+REWORK_RECORDED = "2026-12-01T01:05:00Z"
+FROZEN = "2026-12-01T01:06:00.000000Z"
+APPLIED = "2026-12-01T01:10:00Z"
+EXECUTED = "2026-12-01T01:12:00Z"
+VERIFIED = "2026-12-01T01:20:00Z"
+AFTER_CHECKS = "2026-12-01T01:50:00Z"
+INITIAL_REWORK_REASON = "修改前的 160px 封面无法辨识人物"
+GOAL_CRITERION = "独立首读可从同版 160px 封面辨识指定人物"
+EXECUTOR = "fixture-cover-executor"
+READER = "fixture-cover-reader"
+OTHER_EXECUTOR = "fixture-other-executor"
+REGISTER_ONLY = "fixture-register-only"
+OUTSIDE_READER = "fixture-outside-reader"
+SCENE_READBACK = f"{ROOT}/decision-outcomes"
+
+
+def caller(scope, project, grants):
+    return {"caller_scope": scope, "project_ids": [project], "bank_ids": [], "v2_grants": {project: grants}}
+
+
+@pytest.fixture
+def cover_review(tmp_path, monkeypatch):
+    current = FROZEN
+
+    def advance_clock(value):
+        nonlocal current
+        next_value = v2_ledger.timestamp(value)
+        assert next_value >= current
+        current = next_value
+
+    monkeypatch.setattr(v2_decision_outcomes, "now", lambda: current)
+    monkeypatch.setattr(v2_ledger, "now", lambda: current)
+    settings = Settings(
+        db_path=tmp_path / "cover-review.sqlite3",
+        decision_outcome_pilot={"project_id": PROJECT_ID, "scene_id": "cover.internal_review",
+                                "caller_scope": "cover-executor", "active_after": "2026-12-01T00:00:00Z"},
+        callers={
+            EXECUTOR: caller("cover-executor", PROJECT_ID, ["register", "read"]),
+            READER: caller("cover-reader", PROJECT_ID, ["read"]),
+            OTHER_EXECUTOR: caller("other-executor", PROJECT_ID, ["register", "read"]),
+            REGISTER_ONLY: caller("registration-only", PROJECT_ID, ["register"]),
+            OUTSIDE_READER: caller("outside-reader", OTHER_PROJECT, ["read"]),
+        },
+    )
+
+    def unexpected_recall(*_args):
+        pytest.fail("project-local outcome lookup unexpectedly invoked Hindsight")
+
+    app = create_app(settings, decide=provider_choice, retrieve=unexpected_recall)
+    original = example(
+        registered_at=REGISTERED,
+        registration_id="cover-rework-r1",
+        artifact_version="cover-r1",
+        goal={"goal_id": "independent-cover-read", "criterion": GOAL_CRITERION},
+        candidates=[{"candidate_id": "replace-preview", "description": "制作同版新预览", "eligible": True, "reason": None}],
+        decision={"path": "rule", "selected_candidate_id": "replace-preview", "decision_id": None, "request_id": None},
+        missing_evidence=[],
+        evidence_refs=["fixture://first-read/cover-r1/rework", f"fixture://rework-reason/{INITIAL_REWORK_REASON}"],
+        expected_events=[{"kind": "application", "event_id": "cover-r1.application"},
+                         {"kind": "result", "event_id": "cover-r1.result"}],
+    )
+    original["origin"]["instance_id"] = "isolated-cover-workflow"
+
+    revised = deepcopy(original)
+    revised.update(
+        registration_id="cover-rework-r2",
+        previous_registration_id=original["registration_id"],
+        registered_at=REWORK_RECORDED,
+        artifact_version="cover-r2",
+        evidence_refs=["fixture://cover-r2/original"],
+        expected_events=[{"kind": "application", "event_id": "cover-r2.application"},
+                         {"kind": "result", "event_id": "cover-r2.result"}],
+    )
+    adopted = deepcopy(original)
+    adopted.update(
+        revision=2,
+        application={"event_id": "cover-r1.application", "revision": 1, "observed_at": APPLIED,
+                     "artifact_version": "cover-r1", "selection": "recommended",
+                     "effective_candidate_id": "replace-preview", "evidence_refs": ["fixture://adoption/cover-r1"]},
+        result={"event_id": "cover-r1.result", "revision": 1, "observed_at": REWORK_RECORDED,
+                "goal_id": original["goal"]["goal_id"], "artifact_version": "cover-r1", "outcome": "not_met",
+                "evidence_refs": ["fixture://first-read/cover-r1/rework"]},
+        evidence_ready_at=APPLIED,
+        first_effective_action={"occurred_at": EXECUTED, "evidence_refs": ["fixture://run/cover-r2/replace-preview"]},
+    )
+    adopted["node"].update(reached_at=REWORK_RECORDED, evidence_refs=["fixture://first-read/cover-r1/rework"])
+    return settings, app, original, adopted, revised, advance_clock
+
+
+def register(app, registration, *, token=EXECUTOR):
+    response = request(app, "POST", REGISTRATIONS, auth(token), json=registration)
+    assert response.status_code == 200, response.text
+    return response.json()["registration"]
+
+
+def outcome_url(registration):
+    return f"{REGISTRATIONS}/{registration['registration_id']}/outcome"
+
+
+def response(app, method, path, token=EXECUTOR, *, status=200, **kwargs):
+    answer = request(app, method, path, auth(token), **kwargs)
+    assert answer.status_code == status, answer.text
+    return answer.json()
+
+
+def test_frozen_target_is_pending_before_execution_and_scope_does_not_follow_register(cover_review):
+    _, app, original, _, _, _ = cover_review
+    register(app, original)
+    resource = outcome_url(original)
+    frozen = {"registration_revision": 1}
+    assert response(app, "POST", f"{resource}/target", json=frozen)["duplicate"] is False
+    assert response(app, "POST", f"{resource}/target", json=frozen)["duplicate"] is True
+
+    pending = response(app, "GET", resource, READER)
+    assert pending["status"] == "pending" and pending["reference"] is None
+    response(app, "GET", resource, REGISTER_ONLY, status=403)
+    response(app, "GET", SCENE_READBACK, REGISTER_ONLY, status=403, params={"scene_id": original["scene_id"]})
+    response(app, "GET", resource, OUTSIDE_READER, status=403)
+    response(app, "POST", f"{resource}/target", OTHER_EXECUTOR, status=403, json=frozen)
+    assert response(app, "GET", f"{REGISTRATIONS}/{original['registration_id']}", READER)["result"] is None
+
+
+def service_recommendation(app, original):
+    """The real v1 service recommends one action. The project applies the other."""
+    options = [
+        {"candidate_id": "continue", "description": "保留旧预览", "parameters": {}},
+        {"candidate_id": "replace-preview", "description": "制作同版新预览", "parameters": {}},
+    ]
+    decision = evaluate(app, workflow(project_id=PROJECT_ID, request_id="cover-action-service-decision", preset=None,
+                                     subject_ref=original["subject_ref"], choices=options), headers=auth(EXECUTOR))
+    assert decision["candidate_id"] == "continue"
+    registration = {**original,
+                    "candidates": [{"candidate_id": option["candidate_id"], "description": option["description"],
+                                    "eligible": True, "reason": None} for option in options],
+                    "decision": {"path": "service", "selected_candidate_id": decision["candidate_id"],
+                                 "decision_id": decision["decision_id"], "request_id": decision["request_id"]}}
+    register(app, registration)
+    return registration
+
+
+def provision(case, *, path="rule", after_freeze=AFTER_CHECKS):
+    _, app, original, adopted, revised, advance_clock = case
+    if path == "service":
+        original = service_recommendation(app, original)
+        adopted.update(candidates=original["candidates"], decision=original["decision"])
+        adopted["application"]["selection"] = "other"
+    else:
+        register(app, original)
+    resource = outcome_url(original)
+    response(app, "POST", resource + "/target", json={"registration_revision": 1})
+    advance_clock(after_freeze)
+    register(app, adopted)
+    register(app, revised)
+    return app, resource, original, adopted, revised
+
+
+def observation(adopted, verified, *, revision=1, verdict="not_met", occurred_at=VERIFIED):
+    data = {
+        "revision": revision,
+        "application_registration_revision": adopted["revision"],
+        "application_event_id": adopted["application"]["event_id"],
+        "application_revision": adopted["application"]["revision"],
+        "execution": {"event_id": "native-run-1", "occurred_at": EXECUTED,
+                      "evidence_ref": adopted["first_effective_action"]["evidence_refs"][0]},
+        "verification": {"event_id": f"independent-read-{revision}", "occurred_at": occurred_at,
+                         "evidence_ref": f"fixture://independent-reader/verification/{revision}"},
+        "verification_registration_id": verified["registration_id"],
+        "verification_registration_revision": verified["revision"],
+        "outcome": verdict,
+        "reason": "独立首读在同一辨识标准下核验",
+        "evidence_refs": [f"fixture://blind-read/original/{revision}"],
+    }
+    if verified["registration_id"] != adopted["registration_id"]:
+        data["version_link_evidence_refs"] = ["fixture://native-receipt/cover-r1-to-cover-r2"]
+    return data
+
+
+@pytest.mark.parametrize("path", ["rule", "service"])
+def test_rework_receipt_does_not_substitute_for_execution_or_cross_version_verification(cover_review, path):
+    app, resource, original, adopted, revised = provision(cover_review, path=path)
+    sibling = deepcopy(revised)
+    sibling.update(registration_id="unrelated-cover-r2", previous_registration_id=None,
+                   subject_ref={**revised["subject_ref"], "unit_id": "unrelated-cover-review"})
+    register(app, sibling)
+    original_url = f"{REGISTRATIONS}/{original['registration_id']}"
+    before = response(app, "GET", original_url, READER)
+    frozen_before = response(app, "GET", original_url, READER, params={"revision": 1})
+    assert frozen_before["result"] is None and frozen_before["application"] is None
+    assert frozen_before["evidence_refs"] == original["evidence_refs"]
+    window = {"start": "2026-12-01T00:00:00Z", "end": "2026-12-02T00:00:00Z"}
+    before_metrics = response(app, "GET", f"{ROOT}/metrics", READER, params=window)["groups"]
+    assert not response(app, "GET", f"{ROOT}/audits", READER)["items"]
+    assert before["result"]["outcome"] == "not_met"
+    assert response(app, "GET", resource, READER)["status"] == "pending"
+    payload = observation(adopted, revised)
+
+    wrong_execution = {**payload["execution"], "evidence_ref": "fixture://rework-notice/not-an-execution"}
+    response(app, "POST", resource + "/observations", status=400, json={**payload, "execution": wrong_execution})
+    response(app, "POST", resource + "/observations", status=400,
+             json={**payload, "application_event_id": original["expected_events"][1]["event_id"]})
+    response(app, "POST", resource + "/observations", status=400, json={**payload, "version_link_evidence_refs": []})
+    response(app, "POST", resource + "/observations", OTHER_EXECUTOR, status=403, json=payload)
+
+    response(app, "POST", resource + "/observations", status=400,
+             json={**payload, "verification_registration_id": sibling["registration_id"]})
+    acknowledged = response(app, "POST", resource + "/observations", json=payload)
+    assert not acknowledged["duplicate"] and acknowledged["current"]
+    assert acknowledged["observation"]["application"]["effective_candidate_id"] == "replace-preview"
+    assert acknowledged["observation"]["application_artifact_version"] == "cover-r1"
+    assert acknowledged["observation"]["verification_artifact_version"] == "cover-r2"
+    if path == "service":
+        assert before["decision"]["selected_candidate_id"] == "continue"
+    assert response(app, "GET", original_url, READER) == before
+    assert response(app, "GET", f"{ROOT}/metrics", READER, params=window)["groups"] == before_metrics
+    assert not response(app, "GET", f"{ROOT}/audits", READER)["items"]
+    assert response(app, "GET", resource, READER)["status"] == "not_met"
+
+
+def test_same_version_requires_later_original_evidence_and_exposes_pending(cover_review):
+    app, resource, _, adopted, _ = provision(cover_review)
+    endpoint = resource + "/observations"
+    payload = observation(adopted, adopted, verdict="met")
+    response(app, "POST", endpoint, status=400, json={**payload, "verification": None})
+    response(app, "POST", endpoint, status=400, json={**payload, "evidence_refs": []})
+    pending = {**payload, "verification": None, "evidence_refs": [], "outcome": "pending", "reason": "等待独立首读"}
+    response(app, "POST", endpoint, json=pending)
+    assert response(app, "GET", resource, READER)["status"] == "pending"
+    [item] = response(app, "GET", SCENE_READBACK, READER,
+                      params={"scene_id": adopted["scene_id"]})["items"]
+    assert not item["eligible_for_reuse"] and item["reference"] is None
+    payload = observation(adopted, adopted, revision=2, verdict="met", occurred_at=EXECUTED)
+    response(app, "POST", endpoint, status=400, json=payload)
+    payload["execution"].update(stream_id="native-output-thread", sequence=20)
+    payload["verification"].update(stream_id="another-thread", sequence=21)
+    response(app, "POST", endpoint, status=400, json=payload)
+    payload["verification"].update(stream_id="native-output-thread", sequence=20)
+    response(app, "POST", endpoint, status=400, json=payload)
+    payload["verification"]["sequence"] = 21
+    assert response(app, "POST", endpoint, json=payload)["observation"]["outcome"] == "met"
+    assert response(app, "GET", resource, READER)["reference"]["revision"] == 2
+
+
+def test_target_standard_cannot_be_retrofitted_or_edited_after_freeze(cover_review):
+    _, app, original, adopted, _, advance_clock = cover_review
+    register(app, original)
+    resource = outcome_url(original)
+    explicit = {"registration_revision": 1, "target": {
+        "goal_id": original["goal"]["goal_id"], "criterion": "排除标题提示的 160px 测试中能辨识",
+        "recheck_condition": "同版先发布到盲读组", "evidence_refs": ["fixture://before-action/acceptance-criteria"],
+    }}
+    wrong_goal = {**explicit, "target": {**explicit["target"], "goal_id": "whole-video-delivered"}}
+    response(app, "POST", resource + "/target", status=400, json=wrong_goal)
+    frozen = response(app, "POST", resource + "/target", json=explicit)["target"]
+    assert frozen["criterion"] == explicit["target"]["criterion"]
+    advance_clock(AFTER_CHECKS)
+    register(app, adopted)
+    replay = response(app, "POST", resource + "/target", json=explicit)
+    assert replay["duplicate"] and replay["target"] == frozen
+    retrofitted = {**explicit, "target": {**explicit["target"], "criterion": "任何尺寸均算通过"}}
+    response(app, "POST", resource + "/target", status=409, json=retrofitted)
+
+    already_executed = deepcopy(original)
+    already_executed.update(registration_id="already-executed", subject_ref={**original["subject_ref"], "unit_id": "late"},
+                            application=adopted["application"], evidence_ready_at=adopted["evidence_ready_at"],
+                            first_effective_action=adopted["first_effective_action"])
+    register(app, already_executed)
+    response(app, "POST", outcome_url(already_executed) + "/target", status=409, json={"registration_revision": 1})
+
+
+def test_delayed_registration_upload_cannot_make_an_earlier_adoption_prospective(cover_review):
+    _, app, original, adopted, revised, advance_clock = cover_review
+    register(app, original)
+    resource = outcome_url(original)
+    response(app, "POST", resource + "/target", json={"registration_revision": 1})
+    advance_clock(AFTER_CHECKS)
+    adopted["application"]["observed_at"] = REWORK_RECORDED
+    register(app, adopted)
+    register(app, revised)
+    response(app, "POST", resource + "/observations", status=400, json=observation(adopted, revised))
+    assert response(app, "GET", resource, READER)["status"] == "pending"
+
+
+def test_recall_pages_by_registration_and_filters_exact_scene_and_sample(cover_review):
+    settings = cover_review[0]
+    app, resource, original, adopted, revised = provision(cover_review)
+    response(app, "POST", resource + "/observations", json=observation(adopted, revised))
+
+    def add(identifier, **changes):
+        other = {**original, "registration_id": identifier,
+                 "subject_ref": {**original["subject_ref"], "unit_id": identifier}, **changes}
+        register(app, other)
+        policy = settings.decision_outcome_pilot.model_copy(update=changes)
+        isolated = create_app(settings.model_copy(update={"decision_outcome_pilot": policy}))
+        response(isolated, "POST", outcome_url(other) + "/target", json={"registration_revision": 1})
+
+    add("same-scene-pending")
+    add("exercise-control", sample_kind="exercise")
+    add("another-scene", scene_id="cover.internal_review-followup")
+    query = {"scene_id": original["scene_id"], "limit": 1}
+    first = response(app, "GET", SCENE_READBACK, READER, params=query)
+    assert first["next_cursor"] == original["registration_id"]
+    assert first["items"][0]["target"]["registration_id"] == original["registration_id"]
+    assert first["items"][0]["eligible_for_reuse"]
+    second = response(app, "GET", SCENE_READBACK, READER, params={**query, "cursor": first["next_cursor"]})
+    assert second["next_cursor"] is None
+    assert second["items"][0]["target"]["registration_id"] == "same-scene-pending"
+    assert not second["items"][0]["eligible_for_reuse"]
+    exercise = response(app, "GET", SCENE_READBACK, READER, params={**query, "sample_kind": "exercise"})
+    assert [entry["target"]["registration_id"] for entry in exercise["items"]] == ["exercise-control"]
+
+
+def test_concurrent_replays_or_different_writes_to_one_revision_have_one_durable_winner(cover_review):
+    settings, _, _, _, _, _ = cover_review
+    app, resource, _, adopted, revised = provision(cover_review)
+    endpoint = resource + "/observations"
+
+    def race(*bodies):
+        gate = Barrier(len(bodies), timeout=10)
+
+        def send(body):
+            gate.wait()
+            return request(app, "POST", endpoint, auth(EXECUTOR), json=body)
+
+        with ThreadPoolExecutor(max_workers=len(bodies)) as pool:
+            return list(pool.map(send, bodies))
+
+    first = observation(adopted, revised)
+    replies = race(first, deepcopy(first))
+    assert [reply.status_code for reply in replies] == [200, 200]
+    assert sorted(reply.json()["duplicate"] for reply in replies) == [False, True]
+    assert replies[0].json()["observation"] == replies[1].json()["observation"]
+    second = observation(adopted, revised, revision=2)
+    replies = race(second, {**second, "reason": "另一项并发事实"})
+    assert sorted(reply.status_code for reply in replies) == [200, 409]
+
+    restarted = create_app(settings)
+    saved = response(restarted, "GET", f"{endpoint}/2", READER)["observation"]
+    winner = next(reply.json()["observation"] for reply in replies if reply.status_code == 200)
+    assert saved == winner
+    response(restarted, "GET", f"{endpoint}/3", READER, status=404)
+
+
+def test_later_native_retest_wins_and_late_arrival_cannot_replace_it(cover_review):
+    app, resource, _, adopted, revised = provision(cover_review)
+    endpoint = resource + "/observations"
+    response(app, "POST", endpoint, json=observation(adopted, revised))
+    response(app, "POST", endpoint, json=observation(
+        adopted, revised, revision=2, verdict="met", occurred_at="2026-12-01T01:30:00Z"))
+    response(app, "POST", endpoint, json=observation(
+        adopted, revised, revision=3, verdict="not_met", occurred_at="2026-12-01T01:25:00Z"))
+    result = response(app, "GET", resource, READER)
+    assert result["status"] == "met" and result["reference"]["revision"] == 2
+    assert result["latest_recorded_revision"] == 3
+
+    response(app, "POST", endpoint, json=observation(
+        adopted, revised, revision=4, verdict="not_met", occurred_at="2026-12-01T01:30:00Z"))
+    result = response(app, "GET", resource, READER)
+    assert result["status"] == "conflict" and result["reference"] is None
+    assert {item["revision"] for item in result["conflicting_references"]} == {2, 4}
+    [item] = response(app, "GET", SCENE_READBACK, READER, params={"scene_id": "cover.internal_review"})["items"]
+    assert item["status"] == "conflict" and not item["eligible_for_reuse"] and item["reference"] is None
+    assert response(app, "GET", f"{endpoint}/2", READER)["observation"]["outcome"] == "met"
+
+
+def test_original_verification_can_be_withdrawn_with_later_evidence_and_remains_auditably_visible(cover_review):
+    app, resource, _, adopted, revised = provision(cover_review)
+    endpoint = resource + "/observations"
+    response(app, "POST", endpoint, json=observation(adopted, revised))
+    exact = response(app, "GET", endpoint + "/1", READER)
+    assert exact["observation"]["outcome"] == "not_met"
+    withdrawal = observation(adopted, revised, revision=2, verdict="undetermined",
+                             occurred_at="2026-12-01T01:24:00Z")
+    withdrawal.update(supersedes_revision=1, reason="原核验人撤回误看其他尺寸的记录")
+    no_original = {**withdrawal, "verification": None}
+    response(app, "POST", endpoint, status=400, json=no_original)
+    response(app, "POST", endpoint, json=withdrawal)
+    projected = response(app, "GET", resource, READER)
+    assert projected["status"] == "undetermined" and projected["reference"] is None
+    assert not projected["eligible_for_reuse"]
+    historic = response(app, "GET", endpoint + "/1", READER)
+    assert historic["observation"] == exact["observation"]
+
+
+@pytest.mark.parametrize("verdict", ["undetermined", "not_met"])
+def test_later_correction_of_earlier_verification_keeps_the_newer_retest_current(cover_review, verdict):
+    app, resource, _, adopted, revised = provision(cover_review)
+    endpoint = resource + "/observations"
+    first = observation(adopted, revised)
+    response(app, "POST", endpoint, json=first)
+    retest = observation(adopted, revised, revision=2, verdict="met", occurred_at="2026-12-01T01:30:00Z")
+    response(app, "POST", endpoint, json=retest)
+    correction = observation(adopted, revised, revision=3, verdict=verdict, occurred_at="2026-12-01T01:34:00Z")
+    correction.update(supersedes_revision=1, reason="更正第一份首读原件，不重复执行第二次验收")
+    response(app, "POST", endpoint, json=correction)
+
+    projected = response(app, "GET", resource, READER)
+    assert projected["status"] == "met" and projected["reference"]["revision"] == 2
+    assert projected["latest_recorded_revision"] == 3
+    assert response(app, "GET", endpoint + "/1", READER)["observation"]["outcome"] == "not_met"
+    assert response(app, "GET", endpoint + "/3", READER)["observation"]["supersedes_revision"] == 1
+
+
+def test_withdrawing_latest_verification_falls_back_to_latest_remaining_evidence(cover_review):
+    app, resource, _, adopted, revised = provision(cover_review)
+    endpoint = resource + "/observations"
+    response(app, "POST", endpoint, json=observation(adopted, revised))
+    response(app, "POST", endpoint, json=observation(
+        adopted, revised, revision=2, verdict="met", occurred_at="2026-12-01T01:30:00Z"))
+    withdrawal = observation(adopted, revised, revision=3, verdict="undetermined", occurred_at="2026-12-01T01:34:00Z")
+    withdrawal.update(supersedes_revision=2, reason="复验者撤回错用的被测文件")
+    response(app, "POST", endpoint, json=withdrawal)
+
+    projected = response(app, "GET", resource, READER)
+    assert projected["status"] == "not_met" and projected["reference"]["revision"] == 1
+    assert response(app, "GET", endpoint + "/2", READER)["current"] is False
+
+
+def test_future_execution_is_not_an_observed_action_even_when_the_outcome_is_pending(cover_review):
+    app, resource, _, adopted, revised = provision(cover_review, after_freeze="2026-12-01T01:11:00Z")
+    pending = observation(adopted, revised, verdict="pending")
+    pending.update(verification=None, evidence_refs=[], reason="尚未到执行时间")
+    response(app, "POST", resource + "/observations", status=400, json=pending)
+    assert response(app, "GET", resource, READER)["latest_recorded_revision"] == 0
+
+
+@pytest.mark.parametrize("adopted_at, shared_original, expected_status", [
+    ("2026-12-01T01:13:00Z", True, 400), (EXECUTED, False, 400), (EXECUTED, True, 200),
+])
+def test_execution_must_follow_actual_adoption_or_share_a_same_time_original(
+    cover_review, adopted_at, shared_original, expected_status,
+):
+    _, _, _, adopted, _, _ = cover_review
+    adopted["application"]["observed_at"] = adopted_at
+    if shared_original:
+        adopted["application"]["evidence_refs"] = adopted["first_effective_action"]["evidence_refs"].copy()
+    app, resource, _, adopted, revised = provision(cover_review)
+    response(app, "POST", resource + "/observations", status=expected_status,
+             json=observation(adopted, revised, verdict="met"))
+    projected = response(app, "GET", resource, READER)
+    if expected_status == 400:
+        assert projected["latest_recorded_revision"] == 0 and projected["reference"] is None
+    else:
+        assert projected["status"] == "met" and projected["reference"]["revision"] == 1
+
+
+def test_future_verification_cannot_be_reused_and_can_be_recorded_once_it_occurs(cover_review):
+    _, _, _, _, _, advance_clock = cover_review
+    app, resource, original, adopted, revised = provision(cover_review, after_freeze="2026-12-01T01:15:00Z")
+    endpoint = resource + "/observations"
+    future = observation(adopted, revised, verdict="met")
+    response(app, "POST", endpoint, status=400, json=future)
+    response(app, "GET", endpoint + "/1", READER, status=404)
+    [item] = response(app, "GET", SCENE_READBACK, READER, params={"scene_id": original["scene_id"]})["items"]
+    assert not item["eligible_for_reuse"] and item["reference"] is None
+
+    next_unit = {**original, "registration_id": "next-before-verification", "registered_at": "2026-12-01T01:16:00Z",
+                 "subject_ref": {**original["subject_ref"], "unit_id": "next-before-verification"}}
+    advance_clock(next_unit["registered_at"])
+    register(app, next_unit)
+    use_url = f"{REGISTRATIONS}/{next_unit['registration_id']}/outcome-uses"
+    use = {"registration_revision": 1, "source_registration_id": original["registration_id"],
+           "source_observation_revision": 1, "applied_effect": "声称取用尚未发生的核验"}
+    response(app, "POST", use_url, status=409, json=use)
+    advance_clock(VERIFIED)
+    assert response(app, "POST", endpoint, json=future)["current"]
+    response(app, "POST", use_url, status=400, json=use)
+    response(app, "GET", use_url, READER, status=404)
+
+
+def test_late_upload_cannot_claim_use_of_an_outcome_unavailable_at_registration(cover_review):
+    _, _, _, _, _, advance_clock = cover_review
+    app, resource, original, adopted, revised = provision(cover_review, after_freeze=VERIFIED)
+    registered_at = "2026-12-01T01:30:00Z"
+    advance_clock(registered_at)
+    endpoint = resource + "/observations"
+    response(app, "GET", endpoint + "/1", READER, status=404)
+
+    advance_clock("2026-12-01T01:40:00Z")
+    published = response(app, "POST", endpoint, json=observation(adopted, revised, verdict="met"))
+    assert published["current"]
+    receipt = published["observation"]
+    assert receipt["verification"]["occurred_at"] < v2_ledger.timestamp(registered_at) < receipt["recorded_at"]
+
+    next_unit = {**original, "registration_id": "next-offline-cover", "registered_at": registered_at,
+                 "subject_ref": {**original["subject_ref"], "unit_id": "next-offline-cover"}}
+    advance_clock(AFTER_CHECKS)
+    register(app, next_unit)
+    use_url = f"{REGISTRATIONS}/{next_unit['registration_id']}/outcome-uses"
+    response(app, "POST", use_url, status=400, json={
+        "registration_revision": 1, "source_registration_id": original["registration_id"],
+        "source_observation_revision": 1, "applied_effect": "声称取用登记后才可查的核验回执",
+    })
+    response(app, "GET", use_url, READER, status=404)
+
+
+def test_latest_application_correction_invalidates_recall_but_keeps_exact_observation(cover_review):
+    app, resource, original, adopted, revised = provision(cover_review, path="service")
+    endpoint = resource + "/observations"
+    first = observation(adopted, revised)
+    response(app, "POST", endpoint, json=first)
+    corrected = deepcopy(adopted)
+    corrected["revision"] += 1
+    corrected["application"].update(revision=2, effective_candidate_id="continue", selection="recommended",
+                                    evidence_refs=["fixture://correction/actual-execution"])
+    register(app, corrected)
+
+    projected = response(app, "GET", resource, READER)
+    assert projected["status"] == "pending" and projected["reference"] is None
+    [item] = response(app, "GET", SCENE_READBACK, READER, params={"scene_id": original["scene_id"]})["items"]
+    assert not item["eligible_for_reuse"] and item["reference"] is None
+    exact = response(app, "GET", endpoint + "/1", READER)
+    assert exact["current"] is False
+    assert exact["observation"]["application"]["effective_candidate_id"] == "replace-preview"
+    stale_new_write = observation(adopted, revised, revision=2)
+    response(app, "POST", endpoint, status=409, json=stale_new_write)
+    repeats = response(app, "POST", endpoint, json=first)
+    assert repeats["duplicate"] is True and repeats["current"] is False
+
+
+def test_revoking_the_original_registration_source_prevents_replay_and_readback(cover_review):
+    settings, _, _, _, _, _ = cover_review
+    app, resource, original, adopted, revised = provision(cover_review)
+    payload = observation(adopted, revised)
+    first = response(app, "POST", resource + "/observations", json=payload)
+    revoked = settings.model_copy(deep=True)
+    revoked.callers[EXECUTOR].v2_grants[PROJECT_ID] = []
+    restarted = create_app(revoked)
+    response(restarted, "POST", resource + "/observations", status=403, json=payload)
+    response(restarted, "POST", resource + "/target", status=403, json={"registration_revision": 1})
+    response(restarted, "GET", resource + "/observations/1", status=403)
+    response(restarted, "GET", SCENE_READBACK, status=403, params={"scene_id": original["scene_id"]})
+    assert response(restarted, "GET", resource + "/observations/1", READER)["observation"] == first["observation"]
+
+
+def test_next_cover_decision_can_record_an_effect_without_rewriting_the_used_revision(cover_review):
+    settings, _, rule_template, _, _, advance_clock = cover_review
+    app, resource, original, adopted, revised = provision(cover_review, path="service",
+                                                          after_freeze="2026-12-01T01:21:00Z")
+    endpoint = resource + "/observations"
+    advance_clock("2026-12-01T01:22:00Z")
+    response(app, "POST", endpoint, json=observation(adopted, revised))
+    settings = settings.model_copy(deep=True)
+    settings.callers[EXECUTOR].v2_grants[PROJECT_ID] = ["register"]
+    app = create_app(settings)
+    [prior] = response(app, "GET", SCENE_READBACK, params={"scene_id": original["scene_id"]})["items"]
+    assert prior["eligible_for_reuse"] and prior["status"] == "not_met" and prior["reference"]["revision"] == 1
+    used_revision = response(app, "GET", f"{endpoint}/{prior['reference']['revision']}")
+    response(app, "GET", REGISTRATIONS, status=403)
+
+    # The next request starts as a normal new project record. Finding a result does not create use.
+    next_unit = deepcopy(original)
+    next_unit.update(registration_id="next-cover", registered_at="2026-12-01T01:31:00Z",
+                     subject_ref={**original["subject_ref"], "unit_id": "next-cover-unit"})
+    applied_effect = "保留独立首读，但不再把同样的替换预览视作已验有效"
+
+    def choose_from_verified_history(body, evidence, settings):
+        prior_use = body["context"]["prior_direct_outcome"]
+        assert prior_use["reference"] == prior["reference"]
+        assert prior_use["status"] == "not_met" and prior_use["applied_effect"] == applied_effect
+        provider = provider_choice(body, evidence, settings)
+        provider["answer"]["choice"] = "recompose"
+        return provider
+
+    app = create_app(settings, decide=choose_from_verified_history,
+                     retrieve=lambda *_: pytest.fail("same-project outcome use should not require a Hindsight bank"))
+    options = [
+        {"candidate_id": "continue", "description": "沿用相同替换预览", "parameters": {}},
+        {"candidate_id": "recompose", "description": "重排画面后再次首读", "parameters": {}},
+    ]
+    decision = evaluate(app, workflow(project_id=PROJECT_ID, subject_ref=next_unit["subject_ref"],
+                                      request_id="next-cover-decision", preset=None, choices=options,
+                                      context={"prior_direct_outcome": {"reference": prior["reference"],
+                                               "status": prior["status"], "applied_effect": applied_effect}}),
+                        headers=auth(EXECUTOR))
+    assert decision["candidate_id"] == "recompose"
+    next_unit["candidates"] = [{"candidate_id": item["candidate_id"], "description": item["description"],
+                                "eligible": True, "reason": None} for item in options]
+    next_unit["decision"] = {"path": "service", "selected_candidate_id": "recompose",
+                             "decision_id": decision["decision_id"], "request_id": decision["request_id"]}
+    advance_clock(next_unit["registered_at"])
+    register(app, next_unit)
+    next_url = f"{REGISTRATIONS}/{next_unit['registration_id']}"
+    before_use = response(app, "GET", next_url, READER)
+    use_url = next_url + "/outcome-uses"
+    response(app, "GET", use_url, READER, status=404)
+
+    use_body = {"registration_revision": 1, "source_registration_id": prior["reference"]["registration_id"],
+                "source_observation_revision": prior["reference"]["revision"],
+                "applied_effect": applied_effect}
+    other = {**rule_template, "registration_id": "register-only-next", "registered_at": next_unit["registered_at"],
+             "subject_ref": {**next_unit["subject_ref"], "unit_id": "other-cover-unit"},
+             "candidates": [original["candidates"][1]],
+             "decision": {"path": "rule", "selected_candidate_id": "replace-preview", "request_id": None, "decision_id": None}}
+    register(app, other, token=REGISTER_ONLY)
+    response(app, "POST", f"{REGISTRATIONS}/{other['registration_id']}/outcome-uses", REGISTER_ONLY, status=403,
+             json=use_body)
+
+    advance_clock("2026-12-01T01:33:00Z")
+    recorded = response(app, "POST", use_url, json=use_body)
+    assert recorded["duplicate"] is False
+    assert recorded["use"]["applied_effect"] == use_body["applied_effect"]
+    assert recorded["use"]["declared_by"] == settings.callers[EXECUTOR].caller_scope
+    assert recorded["use"]["source_reference"] == prior["reference"] and recorded["use"]["source_outcome"] == "not_met"
+    assert response(app, "GET", use_url)["use"] == recorded["use"]
+    assert response(app, "GET", next_url, READER) == before_use
+
+    corrected = observation(adopted, revised, revision=2, verdict="met", occurred_at="2026-12-01T01:40:00Z")
+    advance_clock("2026-12-01T01:42:00Z")
+    response(app, "POST", endpoint, json={**corrected, "supersedes_revision": 1})
+    restarted = create_app(settings)
+    assert response(restarted, "GET", use_url, READER)["use"] == recorded["use"]
+    assert response(restarted, "GET", endpoint + "/1", READER)["observation"] == used_revision["observation"]
+    assert response(restarted, "GET", resource, READER)["reference"]["revision"] == 2
+    assert response(restarted, "POST", use_url, json=use_body)["duplicate"] is True
+    response(restarted, "POST", use_url, status=409, json={**use_body, "source_observation_revision": 2})
+    off = create_app(settings.model_copy(update={"decision_outcome_pilot": None}))
+    stored = response(off, "GET", resource, READER)
+    assert stored["status"] == "met" and not stored["eligible_for_reuse"] and stored["reference"] is None
+    assert response(off, "GET", endpoint + "/1", READER)["observation"] == used_revision["observation"]
+    assert response(off, "GET", use_url, READER)["use"] == recorded["use"]
+    response(off, "POST", use_url, status=403, json=use_body)
+
+
+def test_pilot_bounds_and_stop_preserve_original_history(cover_review):
+    settings, app, original, _, _, _ = cover_review
+    register(app, original)
+    body = {"registration_revision": 1}
+    url = outcome_url(original)
+    off = create_app(settings.model_copy(update={"decision_outcome_pilot": None}))
+    response(off, "POST", url + "/target", status=403, json=body)
+    for ident, changes in (("exercise", {"sample_kind": "exercise"}),
+                           ("other-scene", {"scene_id": "cover.other"}),
+                           ("pre-pilot", {"registered_at": "2026-11-30T23:00:00Z"})):
+        different = {**original, **changes, "registration_id": ident,
+                     "subject_ref": {**original["subject_ref"], "unit_id": ident}}
+        register(app, different)
+        response(app, "POST", outcome_url(different) + "/target", status=403, json=body)
+
+    response(app, "POST", url + "/target", json=body)
+    response(off, "POST", url + "/target", status=403, json=body)
+    assert response(off, "GET", url, READER)["status"] == "pending"
+    after = settings.model_copy(deep=True)
+    after.callers[EXECUTOR].v2_grants[PROJECT_ID] = ["register"]
+    after.callers[EXECUTOR].project_ids.append(OTHER_PROJECT)
+    after.callers[EXECUTOR].v2_grants[OTHER_PROJECT] = ["register"]
+    scoped = create_app(after)
+    historical = {**original, "registration_id": "different-owner", "subject_ref": {
+        **original["subject_ref"], "unit_id": "different-owner"}}
+    register(scoped, historical, token=OTHER_EXECUTOR)
+    earlier_policy = settings.decision_outcome_pilot.model_copy(update={"caller_scope": "other-executor"})
+    earlier = create_app(after.model_copy(update={"decision_outcome_pilot": earlier_policy}))
+    response(earlier, "POST", outcome_url(historical) + "/target", OTHER_EXECUTOR, json=body)
+    response(scoped, "GET", outcome_url(historical), status=404)
+    own_rows = response(scoped, "GET", SCENE_READBACK, params={"scene_id": original["scene_id"]})["items"]
+    assert [row["target"]["registration_id"] for row in own_rows] == [original["registration_id"]]
+    response(scoped, "GET", outcome_url(historical), READER)
+    outside = f"/v2/projects/{OTHER_PROJECT}/registrations"
+    response(scoped, "POST", outside, json={**original, "origin": None})
+    response(scoped, "POST", f"{outside}/{original['registration_id']}/outcome/target", status=403, json=body)
+    response(scoped, "GET", SCENE_READBACK, status=403, params={"scene_id": "cover.other"})
+    response(scoped, "GET", SCENE_READBACK, status=403, params={"scene_id": original["scene_id"],
+                                                               "sample_kind": "exercise"})
+    assert response(scoped, "GET", url)["status"] == "pending"
+    scoped_off = create_app(after.model_copy(update={"decision_outcome_pilot": None}))
+    response(scoped_off, "GET", url, status=403)

@@ -111,6 +111,18 @@ class WorkspaceWebReviewSettings(BaseModel):
     _source_ids = field_validator("workspace_id", "source_user_id")(project_uuid)
 
 
+class DecisionOutcomePilotSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: str
+    scene_id: Name
+    caller_scope: Name
+    active_after: AwareDatetime
+    sample_kind: Literal["natural", "exercise"] = "natural"
+
+    _project_uuid = field_validator("project_id")(project_uuid)
+
+
 class ManagedPollTarget(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     audit_id: str
@@ -156,6 +168,7 @@ class Settings(BaseModel):
     v2_auditors: dict[Name, Name] = Field(default_factory=dict)
     workspace_audit: WorkspaceAuditSettings | None = None
     workspace_registration: WorkspaceRegistrationSettings | None = None
+    decision_outcome_pilot: DecisionOutcomePilotSettings | None = None
     managed_poll: ManagedPollSettings = Field(default_factory=ManagedPollSettings)
     # Browser exchange credentials are separate from program and OAuth identities.
     v2_web_logins: dict[Name, Caller] = Field(default_factory=dict, repr=False)
@@ -189,6 +202,11 @@ class Settings(BaseModel):
             caller.caller_scope == web_review.caller_scope for caller in self.v2_web_logins.values()
         ) != 1:
             raise ValueError("workspace web review requires exactly one existing browser login")
+        if pilot := self.decision_outcome_pilot:
+            oauth_scopes = set(self.github_oauth.principals.values()) if self.github_oauth else set()
+            if (sum(caller.caller_scope == pilot.caller_scope for caller in self.callers.values()) != 1
+                    or pilot.caller_scope in oauth_scopes):
+                raise ValueError("decision outcome pilot requires one independent program identity")
         for project, scope in self.v2_auditors.items():
             if not any(c.caller_scope == scope and "audit" in c.v2_grants.get(project, [])
                        for c in self.callers.values()):

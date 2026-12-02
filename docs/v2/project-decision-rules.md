@@ -27,6 +27,7 @@
 
 - [技术栈、部署与 v2 建设范围](stack-and-deployment.md) 说明现网位置、组件分工、数据库选型和试点依赖。
 - [MCP 能力盘点与迭代范围](mcp-capabilities.md) 逐项列出现有 21 个 Multica 工具和 3 个 Decision Service 工具，以及完整方案需要扩展、新增的能力。
+- [决策直接结果核验与同项目召回](decision-outcome-recall-plan.md) 记录已采纳的设计和首片隔离验收，附[单场景试点运行手册](decision-outcome-recall-plan.md#凡人封面内审试点运行手册)。
 - [运行链路的切换、收敛与回退](migration-and-cutover.md) 约定旧数据不迁、v2 从空账开始，在途任务沿原卡收尾。按项目与场景切换新问题，保留原请求对账和必要的回退途径。
 - [ADR-003 草案](../decisions/003-project-decision-audit-loop.md) 比较保留 v1、只补反馈、增加项目登记与审计，以及首轮直接采用推送的代价和适用条件。
 
