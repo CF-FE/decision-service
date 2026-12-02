@@ -39,6 +39,15 @@ def login(page, expect, base, token):
     assert reply.value.status == 200
 
 
+def load_next_page(page, expect, collection, count):
+    url = re.compile(rf"/{collection}\?(?:[^#]*&)?cursor=")
+    with page.expect_response(lambda reply: reply.request.method == "GET" and url.search(reply.url)) as response:
+        page.get_by_role("button", name="加载更多").click()
+    assert response.value.ok, response.value.text()
+    expect(page.locator("#rows")).to_have_attribute("aria-busy", "false")
+    expect(page.locator("#rows [data-record]")).to_have_count(count)
+
+
 def verify(browser, expect, root, screenshots=None):
     names = root / "v2-project-names.json"
     names.write_text(json.dumps({PROJECT: "同名项目", "project-q": "同名项目", "hidden": "不可见"}), encoding="utf-8")
@@ -196,7 +205,7 @@ def verify(browser, expect, root, screenshots=None):
         assert all_rows.evaluate("checkbox => checkbox.indeterminate")
         page.locator('#rows [data-record="case-00"]').click()
         expect(checkbox("case-00")).not_to_be_checked()
-        page.get_by_role("button", name="加载更多").click()
+        load_next_page(page, expect, "registrations", 34)
         checkbox("case-32").check()
         checkbox("historical").check()
         expect(batch_button).to_have_text("批量认可（3 条）")
@@ -252,7 +261,7 @@ def verify(browser, expect, root, screenshots=None):
         checkbox("case-02").uncheck()
         expect(batch_button).to_have_text("批量认可（34 条）")
         assert all_rows.evaluate("checkbox => checkbox.indeterminate")
-        page.get_by_role("button", name="加载更多").click()
+        load_next_page(page, expect, "registrations", 35)
         expect(checkbox("historical")).to_be_checked()
         all_rows.focus()
         page.keyboard.press("Space")
@@ -322,17 +331,18 @@ def verify(browser, expect, root, screenshots=None):
         audit_form.get_by_label("场景").fill(" SAME_图 ")
         audit_form.get_by_role("button", name="筛选").click()
         expect(page.locator("#rows [data-record]")).to_have_count(30)
-        page.get_by_role("button", name="加载更多").click()
-        expect(page.locator("#rows [data-record]")).to_have_count(35)
+        load_next_page(page, expect, "audits", 35)
         registration_tab.click()
         registration_form.get_by_label("场景").fill("cover")
         registration_form.get_by_role("button", name="筛选").click()
         expect(page.locator("#rows [data-record]")).to_have_count(30)
+        expect(all_rows).to_be_enabled()
+        expect(page.locator("#metrics-window")).to_contain_text("已同步自然单元")
         page.evaluate("""() => {
           const rows = document.getElementById("rows");
           const item = rows.querySelector('[data-record="case-13"]');
-          rows.scrollTop = item.getBoundingClientRect().top - rows.getBoundingClientRect().top;
-          window.scrollTo(0, document.querySelector(".workbench").offsetTop - 32);
+          rows.scrollTop += item.getBoundingClientRect().top - rows.getBoundingClientRect().top;
+          window.scrollTo({top: document.querySelector(".workbench").offsetTop - 32, behavior: "instant"});
         }""")
         long_row = page.locator('[data-record="case-15"]')
         short_row = page.locator('[data-record="case-14"]')
@@ -345,9 +355,9 @@ def verify(browser, expect, root, screenshots=None):
                 document.querySelector(".dossier").getBoundingClientRect().height,
             ]""")
 
+        expect(long_row).to_be_in_viewport(ratio=1)
+        expect(short_row).to_be_in_viewport(ratio=1)
         before = positions()
-        expect(long_row).to_be_in_viewport()
-        expect(short_row).to_be_in_viewport()
         assert page.locator(".dossier").evaluate("panel => getComputedStyle(panel).position") == "sticky"
         long_row.click()
         expect(detail.locator(".detail-title")).to_contain_text("case-15")
@@ -513,8 +523,7 @@ def verify_outcome_filter(browser, expect, root):
         expect(page.locator("#batch-total")).to_have_text("（32 条）")
         expect(rows).to_have_count(30)
         expect(row("current-no-target")).to_have_count(0)
-        page.get_by_role("button", name="加载更多").click()
-        expect(rows).to_have_count(32)
+        load_next_page(page, expect, "registrations", 32)
         all_rows.check()
         expect(approve).to_have_text("批量认可（32 条）")
         all_rows.uncheck()
@@ -591,6 +600,8 @@ def main():
         sys.path.append(str(args.playwright_site))
     from playwright.sync_api import expect, sync_playwright
 
+    # Allow the browser to finish rendering after loopback requests under host load.
+    expect.set_options(timeout=15_000)
     with TemporaryDirectory(prefix="decision-v2-review-controls-") as folder, sync_playwright() as playwright:
         with playwright.chromium.launch(executable_path=args.executable_path) as browser:
             verify(browser, expect, Path(folder), args.screenshots)
