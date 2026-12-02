@@ -97,7 +97,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .record-select + .record { padding-left: 0; }
 .record { width: 100%; min-height: 64px; color: var(--ink); padding: 12px 16px; border: 0; background: var(--sheet); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; text-align: left; cursor: pointer; }
 .record:hover { background: var(--wash); }
-.record[aria-current="true"] { background: var(--green-wash); box-shadow: inset 3px 0 var(--green); }
+.record[aria-current="true"], .selectable-record:has(> .record[aria-current="true"]) { background: var(--green-wash); box-shadow: inset 3px 0 var(--green); }
+.selectable-record > .record[aria-current="true"] { background: transparent; box-shadow: none; }
 .record:focus-visible { outline-offset: -3px; }
 .record strong { font-size: 15px; font-weight: 660; overflow-wrap: anywhere; }
 .record .record-code { display: block; font-size: 12px; }
