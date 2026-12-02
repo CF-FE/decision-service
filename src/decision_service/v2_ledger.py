@@ -16,6 +16,8 @@ from .storage import canonical
 from .v2_auth import require_audit_read, require_project
 from .v2_cases import verify_case_reference
 from .v2_metrics import summarize
+from .v2_outcome_projection import RegistrationOutcomeStatus, registration_outcomes
+from .v2_registration_archive import ARCHIVED_REGISTRATION_SQL, REGISTRATION_ARCHIVE_SCHEMA
 from .v2_review_opinions import ReviewOpinion, latest_review_opinions
 
 Kind = Literal["application", "result"]
@@ -52,8 +54,11 @@ def registration_archive_cutoff(as_of: str) -> str:
 def archive_query(as_of, scope, viewed_at):
     if viewed_at is not None and (scope is None or viewed_at > as_of):
         raise APIError("invalid_request")
+    if scope is None:
+        return None
+    viewed_at = viewed_at or as_of
     try:
-        return registration_archive_cutoff(viewed_at or as_of) if scope else None
+        return registration_archive_cutoff(viewed_at), viewed_at, viewed_at
     except OverflowError as exc:
         raise APIError("invalid_request") from exc
 
@@ -291,8 +296,7 @@ class V2Ledger:
                     FOREIGN KEY (project_id, registration_id)
                         REFERENCES v2_registrations(project_id, registration_id)
                 );
-                COMMIT;
-            """)
+            """ + REGISTRATION_ARCHIVE_SCHEMA + "COMMIT;")
 
     def mount(self, app, authenticate):
         Auth = Annotated[Caller, Depends(authenticate)]
@@ -301,12 +305,14 @@ class V2Ledger:
         @app.get("/v2/archived-registrations")
         def archived_registrations(caller: Auth, scene_query: str | None = None,
                                    review_status: ReviewOpinion | None = None,
+                                   outcome_status: RegistrationOutcomeStatus | None = None,
                                    feedback_missing: bool | None = None,
                                    sample_kind: Literal["natural", "exercise"] | None = None,
                                    limit: Annotated[int, Query(ge=1, le=100)] = 50,
                                    cursor: str | None = None, archive_as_of: Timestamp | None = None):
             return self.list_archived_registrations(caller, scene_query=scene_query, sample_kind=sample_kind,
                                                    feedback_missing=feedback_missing, review_status=review_status,
+                                                   outcome_status=outcome_status,
                                                    cursor=cursor, limit=limit, archive_as_of=archive_as_of)
 
         @app.post(path)
@@ -317,6 +323,7 @@ class V2Ledger:
         def registrations(project_id: str, caller: Auth, scene_id: str | None = None,
                           scene_query: str | None = None,
                           review_status: ReviewOpinion | None = None,
+                          outcome_status: RegistrationOutcomeStatus | None = None,
                           feedback_missing: bool | None = None,
                           limit: Annotated[int, Query(ge=1, le=100)] = 50,
                           cursor: RegistrationID | None = None,
@@ -326,6 +333,7 @@ class V2Ledger:
             return self.list_registrations(caller, project_id, scene_id=scene_id, limit=limit,
                                            cursor=cursor, feedback_missing=feedback_missing,
                                            sample_kind=sample_kind, scene_query=scene_query, review_status=review_status,
+                                           outcome_status=outcome_status,
                                            archive_scope=archive_scope, archive_as_of=archive_as_of)
 
         @app.get(path + "/{registration_id}")
@@ -388,13 +396,26 @@ class V2Ledger:
     @staticmethod
     def _registration_row(conn, project_id, registration_id, *, revision=None):
         return conn.execute("""
-            SELECT r.project_id, r.owner_scope, r.root_registration_id, v.revision, v.received_at, v.body
+            SELECT r.project_id, r.owner_scope, r.root_registration_id, r.latest_revision,
+                   v.revision, v.received_at, v.body
             FROM v2_registrations r
             JOIN v2_registration_revisions v
               ON (v.project_id, v.registration_id, v.revision) =
                  (r.project_id, r.registration_id, COALESCE(?, r.latest_revision))
             WHERE r.project_id = ? AND r.registration_id = ?
         """, (revision, project_id, registration_id)).fetchone()
+
+    @staticmethod
+    def _latest_registration_rows(conn, project_id, registration_ids, *, archive_window=None):
+        archived = f"({ARCHIVED_REGISTRATION_SQL})" if archive_window is not None else "NULL"
+        return {row["registration_id"]: row for row in conn.execute(f"""
+            SELECT r.registration_id, v.revision, v.body, {archived} AS archived
+            FROM v2_registrations AS r
+            JOIN v2_registration_revisions AS v
+              ON (v.project_id, v.registration_id, v.revision) =
+                 (r.project_id, r.registration_id, r.latest_revision)
+            WHERE r.project_id = ? AND r.registration_id IN (SELECT value FROM json_each(?))
+        """, (*(archive_window or ()), project_id, canonical(registration_ids)))}
 
     @staticmethod
     def _check_update(previous, data):
@@ -509,8 +530,9 @@ class V2Ledger:
             ):
                 raise APIError("invalid_request")
 
-    def _project(self, conn, row, as_of, caller):
-        data = json.loads(row["body"])
+    def _project(self, conn, row, as_of, caller, *, data=None):
+        if data is None:
+            data = json.loads(row["body"])
         readable_banks = (self.service_banks.intersection(caller.bank_ids)
                           if row["project_id"] in caller.project_ids else set())
         data["case_refs"] = [case for case in data["case_refs"] if case["bank_id"] in readable_banks]
@@ -545,6 +567,9 @@ class V2Ledger:
             item = self._project(conn, row, now(), caller)
             if include_review:
                 self._add_review_opinions(conn, caller, project_id, [item], detail=True)
+                if row["revision"] == row["latest_revision"]:
+                    outcomes = registration_outcomes(conn, project_id, {registration_id: item})
+                    item.update(outcomes[registration_id])
             return item
 
     @staticmethod
@@ -562,14 +587,14 @@ class V2Ledger:
 
     def list_registrations(self, caller, project_id, *, scene_id=None, limit=50, cursor=None,
                            feedback_missing=None, sample_kind=None, scene_query=None, review_status=None,
-                           archive_scope=None, archive_as_of=None):
+                           outcome_status=None, archive_scope=None, archive_as_of=None):
         self._require_read(caller, project_id)
         if review_status is not None:
             require_project(caller, project_id, "review")
         if not 1 <= limit <= 100:
             raise APIError("invalid_request")
         as_of = now()
-        cutoff = archive_query(as_of, archive_scope, archive_as_of)
+        archive_window = archive_query(as_of, archive_scope, archive_as_of)
         page = {}
         with self.store.transaction() as conn:
             opinions = latest_review_opinions(conn, project_id, caller.caller_scope) if review_status else None
@@ -586,23 +611,25 @@ class V2Ledger:
             for item in self._matching_registrations(
                 conn, caller, project_id, as_of, scene_id=scene_id, scene_query=scene_query,
                 sample_kind=sample_kind, feedback_missing=feedback_missing, after=after,
-                review_status=review_status, opinions=opinions, archive_scope=archive_scope, archive_cutoff=cutoff,
+                review_status=review_status, opinions=opinions, outcome_status=outcome_status,
+                archive_scope=archive_scope, archive_window=archive_window,
             ):
                 if len(items) == limit:
                     next_cursor = items[-1]["registration_id"]
                     break
                 items.append(item)
             self._add_review_opinions(conn, caller, project_id, items, opinions=opinions)
-            if cutoff is not None:
-                page = self._archive_page(conn, [project_id], cutoff, archive_as_of or as_of)
+            if archive_window is not None:
+                page = self._archive_page(conn, [project_id], archive_window, archive_as_of or as_of)
         return {"items": items, "next_cursor": next_cursor, "as_of": as_of, **page}
 
     @staticmethod
-    def _archive_page(conn, projects, cutoff, viewed_at):
-        next_current = conn.execute("""
-            SELECT min(registered_at) FROM v2_registrations
-            WHERE project_id IN (SELECT value FROM json_each(?)) AND registered_at >= ?
-        """, (canonical(projects), cutoff)).fetchone()[0]
+    def _archive_page(conn, projects, archive_window, viewed_at):
+        next_current = conn.execute(f"""
+            SELECT min(r.registered_at) FROM v2_registrations AS r
+            WHERE r.project_id IN (SELECT value FROM json_each(?))
+              AND NOT ({ARCHIVED_REGISTRATION_SQL})
+        """, (canonical(projects), *archive_window)).fetchone()[0]
         next_archive = None
         if next_current is not None:
             try:
@@ -613,14 +640,14 @@ class V2Ledger:
         return {"archive_as_of": viewed_at, "archive_refresh_at": next_archive}
 
     def list_archived_registrations(self, caller, *, scene_query, sample_kind, feedback_missing, review_status,
-                                    cursor, limit, archive_as_of):
+                                    outcome_status, cursor, limit, archive_as_of):
         projects = [project for project in caller.project_ids
                     if set(caller.v2_grants.get(project, ())) & {"read", "audit"}]
         projects = list(dict.fromkeys(projects))
         if review_status:
             projects = [project for project in projects if "review" in caller.v2_grants[project]]
         as_of = now()
-        cutoff = archive_query(as_of, "archived", archive_as_of)
+        archive_window = archive_query(as_of, "archived", archive_as_of)
         with self.store.transaction() as conn:
             anchor_time, anchor_project, anchor_id = "~", "", ""
             if cursor is not None:
@@ -643,7 +670,8 @@ class V2Ledger:
                 matches[project] = self._matching_registrations(
                     conn, caller, project, as_of, scene_query=scene_query, sample_kind=sample_kind,
                     feedback_missing=feedback_missing, review_status=review_status, opinions=project_opinions.get(project),
-                    after=(anchor_time, position), archive_scope="archived", archive_cutoff=cutoff,
+                    outcome_status=outcome_status,
+                    after=(anchor_time, position), archive_scope="archived", archive_window=archive_window,
                 )
             sorted_matches = merge(*matches.values(), reverse=True, key=lambda item:
                                    (item["registered_at"], item["project_id"], item["registration_id"]))
@@ -656,33 +684,37 @@ class V2Ledger:
             for project in dict.fromkeys(item["project_id"] for item in items):
                 self._add_review_opinions(conn, caller, project, [item for item in items if item["project_id"] == project],
                                           opinions=project_opinions.get(project))
-            page = self._archive_page(conn, projects, cutoff, archive_as_of or as_of)
+            page = self._archive_page(conn, projects, archive_window, archive_as_of or as_of)
         return {"items": items, "next_cursor": next_cursor, "as_of": as_of, **page}
 
     def approval_targets(self, caller, project_id, *, scene_query=None, sample_kind=None, feedback_missing=None,
-                         review_status=None, archive_scope=None, archive_as_of=None):
+                         review_status=None, outcome_status=None, archive_scope=None, archive_as_of=None):
         self._require_read(caller, project_id)
         if review_status is not None:
             require_project(caller, project_id, "review")
         as_of = now()
-        cutoff = archive_query(as_of, archive_scope, archive_as_of)
+        archive_window = archive_query(as_of, archive_scope, archive_as_of)
         with self.store.transaction() as conn:
             opinions = latest_review_opinions(conn, project_id, caller.caller_scope) if review_status else None
             return [{"registration_id": item["registration_id"], "revision": item["revision"]}
                     for item in self._matching_registrations(conn, caller, project_id, as_of, scene_query=scene_query,
                                                            sample_kind=sample_kind, feedback_missing=feedback_missing,
                                                            review_status=review_status, opinions=opinions,
-                                                           archive_scope=archive_scope, archive_cutoff=cutoff,
+                                                           outcome_status=outcome_status,
+                                                           archive_scope=archive_scope, archive_window=archive_window,
+                                                           include_outcome=False,
                                                            after=("~", "~") if archive_scope == "archived" else ("", ""))]
 
     def _matching_registrations(self, conn, caller, project_id, as_of, *, scene_id=None, scene_query=None,
                                 sample_kind=None, feedback_missing=None, after=("", ""),
-                                review_status=None, opinions=None, archive_scope=None, archive_cutoff=None):
+                                review_status=None, opinions=None, outcome_status=None, include_outcome=True,
+                                archive_scope=None, archive_window=None):
         scene_query = (scene_query or "").strip()
         descending = archive_scope == "archived"
         comparison, direction = ("<", "DESC") if descending else (">", "ASC")
-        archive_condition = f"AND r.registered_at {'<' if descending else '>='} ?" if archive_cutoff is not None else ""
-        archive_params = (archive_cutoff,) if archive_cutoff is not None else ()
+        archive_condition = ""
+        if archive_window is not None:
+            archive_condition = f"AND {'' if descending else 'NOT '}({ARCHIVED_REGISTRATION_SQL})"
         rows = conn.execute(f"""
             SELECT r.project_id, r.registration_id, r.owner_scope, v.received_at, v.body
             FROM v2_registrations r
@@ -696,15 +728,26 @@ class V2Ledger:
               AND (r.registered_at, r.registration_id) {comparison} (?, ?)
             ORDER BY r.registered_at {direction}, r.registration_id {direction}
         """, (project_id, scene_id, scene_id, scene_query, scene_query, sample_kind, sample_kind,
-              *archive_params, *after))
-        for row in rows:
+              *(archive_window or ()), *after))
+        while page := rows.fetchmany(100):
             if review_status:
-                opinion = opinions.get(row["registration_id"])
-                if opinion is None or opinion["opinion"] != review_status:
+                page = [row for row in page if row["registration_id"] in opinions
+                        and opinions[row["registration_id"]]["opinion"] == review_status]
+            snapshots = {row["registration_id"]: json.loads(row["body"]) for row in page}
+            outcomes = (registration_outcomes(conn, project_id, snapshots)
+                        if include_outcome or outcome_status is not None else {})
+            for row in page:
+                registration_id = row["registration_id"]
+                outcome = outcomes.get(registration_id, {})
+                if outcome_status is not None and outcome["outcome_status"] != outcome_status:
                     continue
-            item = self._project(conn, row, as_of, caller)
-            if feedback_missing is None or feedback_missing == any(event["due"] for event in item["outstanding_events"]):
-                yield item
+                item = self._project(conn, row, as_of, caller, data=snapshots[registration_id])
+                if feedback_missing is None or feedback_missing == any(
+                    event["due"] for event in item["outstanding_events"]
+                ):
+                    if include_outcome:
+                        item.update(outcome)
+                    yield item
 
     def metrics(self, caller, project_id, *, start, end, scene_id=None, goal_id=None, scene_query=None):
         require_project(caller, project_id, "read")

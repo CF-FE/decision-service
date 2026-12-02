@@ -12,14 +12,13 @@ from .settings import Caller, Name
 from .storage import canonical
 from .v2_auth import require_audit_read, require_project
 from .v2_ledger import RegistrationID, Timestamp, V2Ledger, now, timestamp
+from .v2_outcome_projection import TERMINAL, Outcome, observation_matches, ordered_after, project_observations
 
 
 Text = Annotated[str, StringConstraints(min_length=1, max_length=4000, pattern=r"\S")]
 Evidence = Annotated[list[Text], Field(max_length=32)]
 Sequence = Annotated[int, Field(ge=0, le=2**63 - 1)]
-Outcome = Literal["met", "not_met", "pending", "undetermined"]
 Sample = Literal["natural", "exercise"]
-TERMINAL = {"met", "not_met"}
 
 
 class ExplicitTarget(StrictModel):
@@ -87,12 +86,6 @@ class OutcomeUse(StrictModel):
     source_registration_id: RegistrationID
     source_observation_revision: Revision
     applied_effect: Text
-
-
-def _ordered_after(later, earlier):
-    if later["stream_id"] is not None and later["stream_id"] == earlier["stream_id"]:
-        return later["occurred_at"] >= earlier["occurred_at"] and later["sequence"] > earlier["sequence"]
-    return later["occurred_at"] > earlier["occurred_at"]
 
 
 class DecisionOutcomes:
@@ -281,15 +274,6 @@ class DecisionOutcomes:
             return {"target": target, "duplicate": False}
 
     @staticmethod
-    def _current(observation, registration):
-        application = registration["application"]
-        action = registration["first_effective_action"]
-        execution = observation["execution"]
-        return (application == observation["application"] and action is not None
-                and action["occurred_at"] == execution["occurred_at"]
-                and execution["evidence_ref"] in action["evidence_refs"])
-
-    @staticmethod
     def _descends_from(conn, project_id, registration_id, ancestor):
         return conn.execute("""
             WITH RECURSIVE lineage(registration_id, previous_registration_id) AS (
@@ -350,13 +334,13 @@ class DecisionOutcomes:
             executed_at = body.execution.occurred_at
             verified_at = body.verification.occurred_at if body.verification is not None else None
             if (body.application_registration_revision < target["registration_revision"]
-                    or not self._current(evidence, applied)
+                    or not observation_matches(evidence, applied)
                     or not target["frozen_at"] < adopted_at <= executed_at <= received_at
                     or (executed_at == adopted_at
                         and body.execution.evidence_ref not in application["evidence_refs"])
                     or (verified_at is not None and not adopted_at < verified_at <= received_at)):
                 raise APIError("invalid_request")
-            if not self._current(evidence, current_registration):
+            if not observation_matches(evidence, current_registration):
                 raise APIError("revision_conflict")
             verified_row = self._owned_registration(conn, caller, project_id, body.verification_registration_id,
                                                     revision=body.verification_registration_revision)
@@ -382,11 +366,11 @@ class DecisionOutcomes:
             if body.supersedes_revision is not None:
                 history = self._observations(conn, key)
                 superseded = next((item for item in history if item["revision"] == body.supersedes_revision), None)
-                if (superseded is None or not self._current(superseded, applied)
+                if (superseded is None or not observation_matches(superseded, applied)
                         or superseded["verification"] is None
                         or (superseded["verification_registration_id"], superseded["verification_registration_revision"])
                         != (body.verification_registration_id, body.verification_registration_revision)
-                        or not _ordered_after(evidence["verification"], superseded["verification"])
+                        or not ordered_after(evidence["verification"], superseded["verification"])
                         or any(item["supersedes_revision"] == body.supersedes_revision for item in history)):
                     raise APIError("revision_conflict")
                 verification_basis = superseded["verification_basis"]
@@ -414,27 +398,7 @@ class DecisionOutcomes:
         """, key)]
 
     def _project(self, target, current, observations):
-        matching = [item for item in observations if self._current(item, current)]
-        superseded = {item["supersedes_revision"] for item in matching}
-        current_observations = [item for item in matching if item["revision"] not in superseded]
-        latest = current_observations[0] if current_observations else None
-        # A correction inherits the original verification's position. Its own
-        # event records when the evidence changed, without becoming a new test.
-        decisions = [item for item in current_observations if item["outcome"] in TERMINAL]
-        frontier = [item for item in decisions if not any(
-            _ordered_after(other["verification_basis"], item["verification_basis"]) for other in decisions
-        )]
-        statuses = {item["outcome"] for item in frontier}
-        effective = None
-        if len(statuses) > 1:
-            status = "conflict"
-        elif frontier:
-            effective = max(frontier, key=lambda item: (item["verification_basis"]["occurred_at"], item["revision"]))
-            status = effective["outcome"]
-        else:
-            withdrawal = next((item for item in current_observations if item["supersedes_revision"] is not None), None)
-            effective = withdrawal or latest
-            status = effective["outcome"] if effective else "pending"
+        status, latest, effective, frontier = project_observations(current, observations)
         decisive = effective if status in TERMINAL else None
         eligible = decisive is not None and any((
             target["project_id"], target["scene_id"], target["sample_kind"]

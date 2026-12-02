@@ -56,6 +56,18 @@
             <label>样本<select name="sample_kind"><option value="natural">自然登记</option><option value="exercise">演练</option><option value="">全部样本</option></select></label>
             <label>回执<select name="feedback_missing"><option value="">全部回执状态</option><option value="true">到期待补</option><option value="false">无到期缺项</option></select></label>
             <label id="review-status-filter">复核状态<select name="review_status"><option value="">全部</option><option value="approve">已认可</option><option value="disapprove">不认可</option></select></label>
+            <label>目标结果
+              <select name="outcome_status">
+                <option value="">全部</option>
+                <option value="met">达成</option>
+                <option value="not_met">未达成</option>
+                <option value="pending">待核验</option>
+                <option value="undetermined">无法判定</option>
+                <option value="conflict">结果冲突</option>
+                <option value="unknown">未核实</option>
+                <option value="no_result">暂无结果</option>
+              </select>
+            </label>
             <label data-metric-date>指标起始日期<input name="start" type="date" required></label>
             <label data-metric-date>指标截止日期<input name="end" type="date" required></label>
             <button type="submit" class="button secondary">筛选</button>

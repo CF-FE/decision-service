@@ -229,6 +229,12 @@ function chip(value, accent) {
   return element("span", label(value), `chip ${tone}`);
 }
 
+function outcomeChip(status) {
+  const labels = {pending: "待核验", undetermined: "无法判定", conflict: "结果冲突", no_result: "暂无结果"};
+  if (status === "conflict") return chip(labels.conflict, "alert");
+  return chip(labels[status] || status);
+}
+
 function references(values) {
   const list = element("ul", null, "refs");
   for (const value of values || []) {
@@ -378,7 +384,7 @@ function loadView(applyFilters = false) {
   loadRows();
 }
 
-const registrationFilters = ["scene_query", "sample_kind", "feedback_missing", "review_status"];
+const registrationFilters = ["scene_query", "sample_kind", "feedback_missing", "review_status", "outcome_status"];
 
 function updateBatchControls() {
   const total = state.batch?.items.length || 0;
@@ -431,7 +437,10 @@ async function loadBatchPreview(preserveResult = false) {
   try {
     const preview = await api(projectPath(`batch-approvals?${query}`));
     if (version !== state.batchVersion) return;
-    if (!Array.isArray(preview.items) || typeof preview.snapshot !== "string" || preview.archive_scope !== archiveScope) throw new Error(errors.invalid_response);
+    if (!Array.isArray(preview.items) || typeof preview.snapshot !== "string" || preview.archive_scope !== archiveScope
+        || (preview.outcome_status || "") !== (state.filters.outcome_status || "")) {
+      throw new Error(errors.invalid_response);
+    }
     state.batch = {...preview, revisions: new Map(preview.items.map((item) => [item.registration_id, item.revision]))};
     if (!preserveResult) notice($("batch-status"), "");
     updateBatchControls();
@@ -444,7 +453,8 @@ async function loadBatchPreview(preserveResult = false) {
 
 function renderBatchResult(items, project) {
   const labels = {approved: "已认可", already_approved: "此前已认可", changed: "修订已变",
-    unavailable: "记录不可用", superseded: "重试时意见已更新", scope_changed: "归档范围已变"};
+    unavailable: "记录不可用", superseded: "重试时意见已更新", scope_changed: "归档范围已变",
+    outcome_changed: "目标结果已变"};
   const counts = Object.fromEntries(Object.keys(labels).map((key) => [key, 0]));
   const list = element("ul");
   for (const item of items) {
@@ -459,6 +469,7 @@ function renderBatchResult(items, project) {
   details.append(element("summary", `本次认可 ${counts.approved} 条 · 此前已认可 ${counts.already_approved} 条 · ` +
     `修订已变 ${counts.changed} 条 · 不可用 ${counts.unavailable} 条` +
     (counts.scope_changed ? ` · 归档范围已变 ${counts.scope_changed} 条` : "") +
+    (counts.outcome_changed ? ` · 目标结果已变 ${counts.outcome_changed} 条` : "") +
     (counts.superseded ? ` · 意见已更新 ${counts.superseded} 条` : "")), list);
   $("batch-result").replaceChildren(details);
   notice($("batch-status"), counts.approved ? "批量认可已处理。" : "本次没有新增认可，请查看处理结果。");
@@ -468,10 +479,10 @@ async function approveBatch() {
   if (state.batchPending || !state.batch || !state.batchSelected.size) return;
   const version = state.batchVersion;
   const project = workingProject().project_id;
-  const {items: targets, snapshot, archive_scope} = state.batch;
+  const {items: targets, snapshot, archive_scope, outcome_status} = state.batch;
   const selected = targets.filter((item) => state.batchSelected.has(item.registration_id));
   state.batchOperation ||= crypto.randomUUID();
-  const body = {items: targets, snapshot, selected, archive_scope, operation_id: state.batchOperation};
+  const body = {items: targets, snapshot, selected, archive_scope, outcome_status, operation_id: state.batchOperation};
   state.batchPending = true;
   updateBatchControls();
   $("batch-result").replaceChildren();
@@ -490,7 +501,7 @@ async function approveBatch() {
     reflectReviewResults(items);
     if (opened) {
       const [id, revision] = JSON.parse(state.detailKey || "[]");
-      if (id && (!detail || (opened.status === "changed" && revision == null))) {
+      if (id && (!detail || (["changed", "outcome_changed"].includes(opened.status) && revision == null))) {
         state.detailKey = null;
         loadDetail(id, revision ?? undefined, false, project);
       } else if (detail?.dataset.registration === opened.registration_id
@@ -746,7 +757,7 @@ function reflectReviewResults(results, project = workingProject()?.project_id) {
     item.review_opinion = result.review_opinion;
     rows.get(item.registration_id)?.querySelector("[data-review-status]")?.replaceChildren(reviewChip(result.review_opinion));
   }
-  const changed = results.some((item) => item.status === "changed" || item.status === "scope_changed");
+  const changed = results.some((item) => ["changed", "scope_changed", "outcome_changed"].includes(item.status));
   if (!changed && !(reviewFilter && updates.size)) return;
   if (reviewFilter) {
     state.items = state.items.filter((item) => item.review_opinion === reviewFilter);
@@ -1077,6 +1088,13 @@ function eventReferences(value) {
 
 function renderRegistration(record) {
   const {subject_ref: subject, goal, rule, node, application, result, decision, project_id: project} = record;
+  const outcomeStatus = record.outcome_status ?? result?.outcome ?? "no_result";
+  const outcomeSource = record.outcome_source ?? (result ? "registration" : null);
+  const outcome = outcomeChip(outcomeStatus);
+  const outcomeSourceLabel = {direct: "独立核验", registration: "原登记回执"}[outcomeSource];
+  const outcomeValue = element("span");
+  outcomeValue.append(outcome);
+  if (outcomeSourceLabel) outcomeValue.append(` · ${outcomeSourceLabel}`);
   const candidateName = (id) => record.candidates.find((choice) => choice.candidate_id === id)?.description || id;
   const actions = element("div", null, "actions");
   actions.append(button("查看关联审计", (event) => openRelatedAudits(record, event.currentTarget)));
@@ -1103,7 +1121,7 @@ function renderRegistration(record) {
     section("目标与判断", facts([["事前目标", goal.criterion], ["判断路径", chip(decision.path)],
       ["推荐候选", candidateName(decision.selected_candidate_id) || "未形成建议"],
       ["实际采用", candidateName(application?.effective_candidate_id) || "未确认"],
-      ["目标结果", chip(result?.outcome || "unknown")], ["原决定", decision.decision_id]]),
+      ["目标结果", outcomeValue], ["原决定", decision.decision_id]]),
     record.missing_evidence.length ? facts([["缺少证据", references(record.missing_evidence)]]) : element("span")),
     section("候选与过滤依据", candidates),
     section("原件与规则", facts([["规则仓库", rule.repository], ["规则提交", rule.commit],

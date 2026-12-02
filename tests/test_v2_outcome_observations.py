@@ -30,6 +30,7 @@ INITIAL_REWORK_REASON = "修改前的 160px 封面无法辨识人物"
 GOAL_CRITERION = "独立首读可从同版 160px 封面辨识指定人物"
 EXECUTOR = "fixture-cover-executor"
 READER = "fixture-cover-reader"
+REVIEWER = "fixture-cover-reviewer"
 OTHER_EXECUTOR = "fixture-other-executor"
 REGISTER_ONLY = "fixture-register-only"
 OUTSIDE_READER = "fixture-outside-reader"
@@ -59,6 +60,7 @@ def cover_review(tmp_path, monkeypatch):
         callers={
             EXECUTOR: caller("cover-executor", PROJECT_ID, ["register", "read"]),
             READER: caller("cover-reader", PROJECT_ID, ["read"]),
+            REVIEWER: caller("cover-reviewer", PROJECT_ID, ["read", "review"]),
             OTHER_EXECUTOR: caller("other-executor", PROJECT_ID, ["register", "read"]),
             REGISTER_ONLY: caller("registration-only", PROJECT_ID, ["register"]),
             OUTSIDE_READER: caller("outside-reader", OTHER_PROJECT, ["read"]),
@@ -197,6 +199,72 @@ def observation(adopted, verified, *, revision=1, verdict="not_met", occurred_at
     return data
 
 
+def test_review_outcome_filters_and_batch_use_the_current_same_registration_outcome(cover_review):
+    app, resource, original, adopted, revised = provision(cover_review)
+    legacy = deepcopy(adopted)
+    legacy.update(
+        registration_id="legacy-outcome",
+        revision=1,
+        subject_ref={**legacy["subject_ref"], "unit_id": "legacy"},
+    )
+    register(app, legacy)
+    legacy_unknown = deepcopy(legacy)
+    legacy_unknown.update(
+        registration_id="legacy-unknown",
+        subject_ref={**legacy["subject_ref"], "unit_id": "legacy-unknown"},
+        result={**legacy["result"], "outcome": "unknown"},
+    )
+    register(app, legacy_unknown)
+
+    def filtered(status, **params):
+        return response(app, "GET", REGISTRATIONS, READER, params={"outcome_status": status, **params})
+
+    [pending] = filtered("pending", archive_scope="current")["items"]
+    assert (pending["registration_id"], pending["outcome_source"]) == (original["registration_id"], "direct")
+    assert pending["result"]["outcome"] == "not_met"
+    [legacy_item] = filtered("not_met", limit=1)["items"]
+    assert (legacy_item["registration_id"], legacy_item["outcome_source"]) == ("legacy-outcome", "registration")
+    [unknown] = filtered("unknown")["items"]
+    assert (unknown["registration_id"], unknown["outcome_status"]) == ("legacy-unknown", "unknown")
+    [unreported] = filtered("no_result")["items"]
+    assert (unreported["registration_id"], unreported["outcome_source"]) == (revised["registration_id"], None)
+    detail_url = REGISTRATIONS + "/" + original["registration_id"]
+    current = response(app, "GET", detail_url, READER, params={"revision": adopted["revision"]})
+    historic = response(app, "GET", detail_url, READER, params={"revision": original["revision"]})
+    assert (current["outcome_status"], current["outcome_source"]) == ("pending", "direct")
+    assert "outcome_status" not in historic
+
+    endpoint = resource + "/observations"
+    response(app, "POST", endpoint, json=observation(adopted, revised))
+    first = filtered("not_met", limit=1)
+    second = filtered("not_met", limit=1, cursor=first["next_cursor"])
+    assert [page["items"][0]["registration_id"] for page in (first, second)] == [
+        original["registration_id"], legacy["registration_id"],
+    ]
+    assert second["next_cursor"] is None
+    batch = ROOT + "/batch-approvals"
+    filters = {"outcome_status": "not_met", "archive_scope": "current", "scene_query": "internal"}
+    preview = response(app, "GET", batch, REVIEWER, params=filters)
+    assert preview["outcome_status"] == "not_met"
+    assert preview["items"] == [
+        {"registration_id": original["registration_id"], "revision": adopted["revision"]},
+        {"registration_id": legacy["registration_id"], "revision": legacy["revision"]},
+    ]
+    response(app, "POST", batch, REVIEWER, status=400, json={**preview, "outcome_status": "met"})
+
+    response(app, "POST", endpoint, json=observation(
+        adopted, revised, revision=2, verdict="met", occurred_at="2026-12-01T01:30:00Z"))
+    body = {**preview, "operation_id": "outcome-filter-lost-response"}
+    result = response(app, "POST", batch, REVIEWER, json=body)
+    assert [item["status"] for item in result["items"]] == ["outcome_changed", "approved"]
+    response(app, "POST", endpoint, json=observation(
+        adopted, revised, revision=3, occurred_at="2026-12-01T01:40:00Z"))
+    replay = response(app, "POST", batch, REVIEWER, json=body)
+    assert [item["status"] for item in replay["items"]] == ["outcome_changed", "already_approved"]
+    [audit] = response(app, "GET", ROOT + "/audits", REVIEWER)["items"]
+    assert audit["registration_id"] == legacy["registration_id"]
+
+
 @pytest.mark.parametrize("path", ["rule", "service"])
 def test_rework_receipt_does_not_substitute_for_execution_or_cross_version_verification(cover_review, path):
     app, resource, original, adopted, revised = provision(cover_review, path=path)
@@ -232,7 +300,7 @@ def test_rework_receipt_does_not_substitute_for_execution_or_cross_version_verif
     assert acknowledged["observation"]["verification_artifact_version"] == "cover-r2"
     if path == "service":
         assert before["decision"]["selected_candidate_id"] == "continue"
-    assert response(app, "GET", original_url, READER) == before
+    assert response(app, "GET", original_url, READER) == {**before, "outcome_status": "not_met"}
     assert response(app, "GET", f"{ROOT}/metrics", READER, params=window)["groups"] == before_metrics
     assert not response(app, "GET", f"{ROOT}/audits", READER)["items"]
     assert response(app, "GET", resource, READER)["status"] == "not_met"
@@ -381,6 +449,8 @@ def test_later_native_retest_wins_and_late_arrival_cannot_replace_it(cover_revie
     assert {item["revision"] for item in result["conflicting_references"]} == {2, 4}
     [item] = response(app, "GET", SCENE_READBACK, READER, params={"scene_id": "cover.internal_review"})["items"]
     assert item["status"] == "conflict" and not item["eligible_for_reuse"] and item["reference"] is None
+    [listed] = response(app, "GET", REGISTRATIONS, READER, params={"outcome_status": "conflict"})["items"]
+    assert (listed["registration_id"], listed["outcome_source"]) == (adopted["registration_id"], "direct")
     assert response(app, "GET", f"{endpoint}/2", READER)["observation"]["outcome"] == "met"
 
 
@@ -399,6 +469,8 @@ def test_original_verification_can_be_withdrawn_with_later_evidence_and_remains_
     projected = response(app, "GET", resource, READER)
     assert projected["status"] == "undetermined" and projected["reference"] is None
     assert not projected["eligible_for_reuse"]
+    [listed] = response(app, "GET", REGISTRATIONS, READER, params={"outcome_status": "undetermined"})["items"]
+    assert (listed["registration_id"], listed["outcome_source"]) == (adopted["registration_id"], "direct")
     historic = response(app, "GET", endpoint + "/1", READER)
     assert historic["observation"] == exact["observation"]
 

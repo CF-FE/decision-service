@@ -320,11 +320,12 @@ def test_global_archive_pagination_keeps_same_id_in_distinct_projects_and_restri
         register(http, "now", "Cover.X", registered_at="2026-12-08T12:00:00Z")
         opinion(http, "same", "approve", "归档原意见", op="approved-archive").raise_for_status()
         assert http.get(path).status_code == 401
-        page_params = {"limit": 1, "scene_query": "  COVER. "}
+        page_params = {"limit": 1, "scene_query": "  COVER. ", "outcome_status": "no_result"}
         found = []
         while True:
             page = http.get(path, headers=headers, params=page_params).raise_for_status().json()
             [item] = page["items"]
+            assert item["outcome_status"] == "no_result" and item["outcome_source"] is None
             found.append((item["project_id"], item["registration_id"], item.get("review_opinion")))
             page_params["cursor"] = page["next_cursor"]
             page_params["archive_as_of"] = page["archive_as_of"]

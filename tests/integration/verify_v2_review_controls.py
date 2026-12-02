@@ -1,7 +1,7 @@
 """Chromium verification of ordinary opinions, project names, and batch approvals."""
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -9,14 +9,16 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import subprocess
 import sys
+from unittest.mock import patch
 
+from decision_service import v2_decision_outcomes, v2_ledger
 from decision_service.app import create_app
 from decision_service.settings import Settings
 
 from verify_v2_web import https_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from test_v2_ledger import example
+from test_v2_ledger import PROJECT_ID, example
 
 
 REVIEW_TOKEN = "isolated-review-controls-fixture-0000"
@@ -428,6 +430,157 @@ def verify(browser, expect, root, screenshots=None):
         assert context.request.get(f"{base}/v2/projects/{PROJECT}/batch-approvals").status == 403
 
 
+def verify_outcome_filter(browser, expect, root):
+    scene = "cover.internal_review"
+    current = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=2)
+    archived = current - timedelta(days=8)
+    received_at = archived
+    auth = {"Authorization": "Bearer producer"}
+    app = create_app(Settings(
+        db_path=root / "outcome-filter.sqlite3",
+        callers={"producer": role("source", {PROJECT_ID: ["register", "read"]})},
+        v2_web_logins={REVIEW_TOKEN: role("reviewer", {PROJECT_ID: ["review", "read"]})},
+        decision_outcome_pilots=({"project_id": PROJECT_ID, "scene_id": scene,
+                                  "caller_scope": "source", "active_after": (archived - timedelta(days=1)).isoformat()},),
+    ))
+    def clock():
+        return v2_ledger.timestamp(received_at.isoformat())
+
+    with (patch.object(v2_ledger, "now", clock), patch.object(v2_decision_outcomes, "now", clock),
+          https_server(app, root / "localhost.crt", root / "localhost.key") as base,
+          browser.new_context(ignore_https_errors=True) as context):
+        collection = f"{base}/v2/projects/{PROJECT_ID}/registrations"
+
+        def seed(identifier, *, freeze=True, **overrides):
+            payload = example(registration_id=identifier, origin=None, scene_id=scene, sample_kind="natural",
+                              registered_at=(received_at - timedelta(seconds=1)).isoformat(),
+                              subject_ref={"task_id": identifier, "unit_id": "main", "unit_id_source": "adapter"},
+                              **overrides)
+            reply = context.request.post(collection, data=payload, headers=auth)
+            assert reply.ok, reply.text()
+            if freeze:
+                reply = context.request.post(f"{collection}/{identifier}/outcome/target",
+                                             data={"registration_revision": 1}, headers=auth)
+                assert reply.ok, reply.text()
+            return payload
+
+        seed("archived-pending")
+        seed("archived-no-target", freeze=False)
+        seed("archived-unknown", freeze=False, result={"event_id": "cover.1.result", "revision": 1,
+             "observed_at": archived.isoformat(), "goal_id": "internal-assembly", "artifact_version": "cover-r1",
+             "outcome": "unknown", "evidence_refs": ["original-result"]})
+        received_at = current
+        changed = seed("changes-after-selection", missing_evidence=[],
+                       candidates=[{"candidate_id": "adopt", "description": "内部采用", "eligible": True, "reason": None}],
+                       decision={"path": "rule", "selected_candidate_id": "adopt", "decision_id": None, "request_id": None})
+        for index in range(31):
+            seed(f"pending-{index}")
+        seed("current-no-target", freeze=False)
+        application_event = next(item["event_id"] for item in changed["expected_events"] if item["kind"] == "application")
+        artifact = changed["artifact_version"]
+        applied_at = (current + timedelta(seconds=1)).isoformat()
+        executed_at = (current + timedelta(seconds=2)).isoformat()
+        verified_at = (current + timedelta(seconds=3)).isoformat()
+        received_at = current + timedelta(seconds=4)
+        changed.update(revision=2, application={"event_id": application_event, "revision": 1,
+                       "observed_at": applied_at, "artifact_version": artifact, "selection": "recommended",
+                       "effective_candidate_id": changed["decision"]["selected_candidate_id"], "evidence_refs": ["adoption"]},
+                       evidence_ready_at=applied_at,
+                       first_effective_action={"occurred_at": executed_at, "evidence_refs": ["execution"]})
+        reply = context.request.post(collection, data=changed, headers=auth)
+        assert reply.ok, reply.text()
+
+        page = context.new_page()
+        page_errors = []
+        page.on("pageerror", lambda error: page_errors.append(str(error)))
+        login(page, expect, base, REVIEW_TOKEN)
+        form = page.get_by_role("form", name="登记筛选")
+        status = form.get_by_label("目标结果")
+        submit = form.get_by_role("button", name="筛选")
+        rows = page.locator("#rows [data-record]")
+        all_rows = page.locator("#select-batch-all")
+        approve = page.locator("#approve-batch")
+        def row(identifier):
+            return rows.and_(page.locator(f'[data-record="{identifier}"]'))
+
+        expect(status).to_have_value("")
+        expect(page.locator("#batch-total")).to_have_text("（33 条）")
+        all_rows.check()
+        status.select_option("pending")
+        expect(all_rows).to_be_disabled()
+        expect(approve).to_be_hidden()
+        submit.click()
+        expect(page.locator("#batch-total")).to_have_text("（32 条）")
+        expect(rows).to_have_count(30)
+        expect(row("current-no-target")).to_have_count(0)
+        page.get_by_role("button", name="加载更多").click()
+        expect(rows).to_have_count(32)
+        all_rows.check()
+        expect(approve).to_have_text("批量认可（32 条）")
+        all_rows.uncheck()
+        page.get_by_role("checkbox", name=re.compile(r"^勾选登记 changes-after-selection ·")).check()
+
+        outcome_path = f"{collection}/{changed['registration_id']}/outcome"
+        reply = context.request.post(outcome_path + "/observations", headers=auth, data={
+            "revision": 1, "application_registration_revision": 2, "application_event_id": application_event,
+            "application_revision": 1, "execution": {"event_id": "run:changed", "occurred_at": executed_at,
+                                                      "evidence_ref": "execution"},
+            "verification": {"event_id": "verification:changed", "occurred_at": verified_at, "evidence_ref": "test"},
+            "verification_registration_id": changed["registration_id"], "verification_registration_revision": 2,
+            "outcome": "not_met", "reason": "独立复核未达标", "evidence_refs": ["test"],
+        })
+        assert reply.ok, reply.text()
+
+        with page.expect_request(lambda request: request.method == "POST" and request.url.endswith("/batch-approvals")) as approval:
+            approve.click()
+        assert approval.value.post_data_json["outcome_status"] == "pending"
+        expect(page.locator("#batch-result summary")).to_contain_text("目标结果已变 1 条")
+        expect(row("changes-after-selection")).to_have_count(0)
+        status.select_option("not_met")
+        submit.click()
+        expect(rows).to_have_count(1)
+        expect(row("changes-after-selection")).to_be_visible()
+        expect(page.locator("#batch-total")).to_have_text("（1 条）")
+        row("changes-after-selection").click()
+        detail = page.locator("#detail")
+        expect(detail.get_by_text("未达成", exact=True)).to_be_visible()
+        expect(detail.get_by_text("独立核验", exact=False)).to_be_visible()
+        detail.get_by_label("查看修订").fill("1")
+        detail.get_by_role("button", name="读取版本").click()
+        expect(detail.get_by_text("暂无结果", exact=True)).to_be_visible()
+        expect(detail.get_by_text("独立核验", exact=False)).to_have_count(0)
+
+        page.locator('[data-view="archive"]').click()
+        expect(status).to_have_value("")
+        status.select_option("no_result")
+        with page.expect_request(re.compile(r"/archived-registrations\?.*outcome_status=no_result")):
+            submit.click()
+        expect(rows).to_have_count(1)
+        expect(row("archived-no-target")).to_be_visible()
+        expect(page.locator("#batch-panel")).to_be_hidden()
+        form.get_by_label("项目").select_option(PROJECT_ID)
+        expect(status).to_have_value("no_result")
+        expect(page.locator("#batch-total")).to_have_text("（1 条）")
+        status.select_option("pending")
+        submit.click()
+        expect(row("archived-pending")).to_be_visible()
+        expect(row("archived-no-target")).to_have_count(0)
+        status.select_option("unknown")
+        submit.click()
+        expect(rows).to_have_count(1)
+        row("archived-unknown").click()
+        expect(detail.get_by_text("未核实", exact=True)).to_be_visible()
+        expect(detail.get_by_text("原登记回执", exact=False)).to_be_visible()
+        page.locator('[data-view="audits"]').click()
+        expect(status).to_be_hidden()
+        page.locator('[data-view="registrations"]').click()
+        expect(status).to_have_value("not_met")
+        page.set_viewport_size({"width": 390, "height": 844})
+        expect(status).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
+        assert not page_errors, page_errors
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--playwright-site", type=Path)
@@ -441,9 +594,11 @@ def main():
     with TemporaryDirectory(prefix="decision-v2-review-controls-") as folder, sync_playwright() as playwright:
         with playwright.chromium.launch(executable_path=args.executable_path) as browser:
             verify(browser, expect, Path(folder), args.screenshots)
+            verify_outcome_filter(browser, expect, Path(folder))
     print(json.dumps({"browser": "chromium", "scoped_project_names": True, "ordinary_opinion_retry": True,
                       "scene_query_and_pagination": True, "batch_opinion_retry": True,
-                      "selection_and_sticky_detail": True, "related_audit_claim_and_focus": True}))
+                      "selection_and_sticky_detail": True, "related_audit_claim_and_focus": True,
+                      "target_outcome_filter": True}))
 
 
 if __name__ == "__main__":
