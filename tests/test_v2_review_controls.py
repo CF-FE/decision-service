@@ -1,5 +1,7 @@
 from fastapi.testclient import TestClient
 
+from decision_service import v2_audit, v2_ledger
+
 from decision_service.app import create_app
 from decision_service.settings import Settings
 
@@ -17,13 +19,14 @@ def auth(token):
     return {"Authorization": f"Bearer {token}"}
 
 
-def client(tmp_path, *, assigned=False):
+def client(tmp_path, *, assigned=False, archive_reader=False):
     def role(scope, grants):
         return {"caller_scope": scope, "project_ids": list(grants), "bank_ids": [], "v2_grants": grants}
 
     callers = {
-        "producer": role("source", {"p": ["read", "register"], "q": ["read", "register"]}),
-        "reviewer": role("reviewer", {"p": ["read", "review"], "r": ["read", "review"]}),
+        "producer": role("source", {p: ["read", "register"] for p in ("p", "q", "r", "s")}),
+        "reviewer": role("reviewer", {"p": ["read", "review"], "r": ["read", "review"],
+                                      **({"s": ["read"]} if archive_reader else {})}),
         "other-reviewer": role("other-reviewer", {"p": ["read", "review"]}),
         "dot": role("dot", {"p": ["audit"]}),
     }
@@ -31,10 +34,13 @@ def client(tmp_path, *, assigned=False):
                                           v2_auditors={PROJECT: "dot"} if assigned else {})))
 
 
-def register(http, key, scene, *, project=PROJECT, revision=1, kind="exercise"):
+def register(http, key, scene, *, project=PROJECT, revision=1, kind="exercise", registered_at=None,
+             recheck_at=None):
     reg = example(registration_id=key, scene_id=scene, origin=None, revision=revision, sample_kind=kind,
                   subject_ref={"task_id": key, "unit_id": "unit", "unit_id_source": "adapter"})
-    reg["node"]["recheck_at"] = "2026-12-02T00:00:00Z" if revision == 2 else None
+    reg["node"]["recheck_at"] = recheck_at or ("2099-12-02T00:00:00Z" if revision == 2 else None)
+    if registered_at is not None:
+        reg["registered_at"] = registered_at
     response = http.post(f"/v2/projects/{project}/registrations", headers=auth("producer"), json=reg)
     return response.raise_for_status().json()["registration"]
 
@@ -256,3 +262,77 @@ def test_project_names_refresh_and_are_visible_only_for_granted_projects(tmp_pat
         assert projects[0]["name"] == "改名" and "name" not in projects[1]
         names.write_text("{")
         assert all("name" not in row for row in http.get("/v2/projects", headers=headers).json()["projects"])
+
+
+def test_archive_boundary_and_replay_preserve_registration_and_legacy_reads(tmp_path, monkeypatch):
+    now = ["2026-12-09T00:00:00.000000Z"]
+    monkeypatch.setattr(v2_ledger, "now", lambda: now[0])
+    monkeypatch.setattr(v2_audit, "now", lambda: now[0])
+    headers = auth("reviewer")
+    with client(tmp_path) as http:
+        old = "2026-12-01T23:59:59.999999Z"
+        boundary = "2026-12-02T08:00:00+08:00"
+        register(http, "old", "cover", registered_at=old)
+        register(http, "old", "cover", revision=2, registered_at=old, recheck_at="2026-12-03T00:00:00Z")
+        register(http, "edge", "cover", registered_at=boundary)
+        register(http, "fresh", "cover", registered_at="2026-12-08T00:00:00Z")
+
+        def get(path, **params):
+            return http.get(path, headers=headers, params=params).raise_for_status().json()
+
+        page = get(REG, archive_scope="current", limit=1)
+        assert [row["registration_id"] for row in page["items"]] == ["edge"]
+        assert page["archive_refresh_at"] == now[0]
+        current = get(BATCH, archive_scope="current", archive_as_of=page["archive_as_of"])
+        assert current["items"] == [{"registration_id": "edge", "revision": 1},
+                                    {"registration_id": "fresh", "revision": 1}]
+        assert get(REG, archive_scope="archived", feedback_missing=True)["items"][0]["revision"] == 2
+        assert len(get(REG)["items"]) == 3
+
+        now[0] = "2026-12-09T00:00:00.000001Z"
+        continu = get(REG, archive_scope="current", archive_as_of=page["archive_as_of"], cursor=page["next_cursor"])
+        assert [row["registration_id"] for row in continu["items"]] == ["fresh"]
+        assert [row["registration_id"] for row in get(REG, archive_scope="archived")["items"]] == ["edge", "old"]
+        assert http.post(BATCH, headers=headers, json={**current, "archive_scope": "archived"}).status_code == 400
+        assert http.post(BATCH, headers=headers, json={k: v for k, v in current.items() if k != "archive_scope"}).status_code == 400
+        body = {**current, "operation_id": "archive-crossing"}
+        outcome = http.post(BATCH, headers=headers, json=body).raise_for_status().json()["items"]
+        assert [item["status"] for item in outcome] == ["scope_changed", "approved"]
+        retry = http.post(BATCH, headers=headers, json=body).raise_for_status().json()["items"]
+        assert [item["status"] for item in retry] == ["scope_changed", "already_approved"]
+        scoped_archive = get(BATCH, archive_scope="archived")
+        assert [row["registration_id"] for row in scoped_archive["items"]] == ["edge", "old"]
+        assert http.post(BATCH, headers=headers, json={**scoped_archive, "selected": scoped_archive["items"][:1]}
+                         ).raise_for_status().json()["items"][0]["status"] == "approved"
+        assert get(REG + "/edge")["review_opinion"] == "approve"
+        assert get(REG + "/old", revision=1)["review_opinion"] is None
+        assert len(get(AUDITS)["items"]) == 2
+
+
+def test_global_archive_pagination_keeps_same_id_in_distinct_projects_and_restricts_rights(tmp_path, monkeypatch):
+    monkeypatch.setattr(v2_ledger, "now", lambda: "2026-12-09T00:00:00.000000Z")
+    headers = auth("reviewer")
+    path = "/v2/archived-registrations"
+    with client(tmp_path, archive_reader=True) as http:
+        for project in ("p", "q", "r", "s"):
+            register(http, "same", "Cover.X", project=project, registered_at="2026-12-01T12:00:00Z")
+        register(http, "older", "Cover.X", registered_at="2026-11-30T12:00:00Z")
+        register(http, "now", "Cover.X", registered_at="2026-12-08T12:00:00Z")
+        opinion(http, "same", "approve", "归档原意见", op="approved-archive").raise_for_status()
+        assert http.get(path).status_code == 401
+        page_params = {"limit": 1, "scene_query": "  COVER. "}
+        found = []
+        while True:
+            page = http.get(path, headers=headers, params=page_params).raise_for_status().json()
+            [item] = page["items"]
+            found.append((item["project_id"], item["registration_id"], item.get("review_opinion")))
+            page_params["cursor"] = page["next_cursor"]
+            page_params["archive_as_of"] = page["archive_as_of"]
+            if not page_params["cursor"]:
+                break
+        assert found == [("s", "same", None), ("r", "same", None), ("p", "same", "approve"), ("p", "older", None)]
+        approved = http.get(path, headers=headers, params={"review_status": "approve"}).raise_for_status().json()
+        assert [(x["project_id"], x["registration_id"]) for x in approved["items"]] == [("p", "same")]
+        assert http.get(path, headers=headers, params={"cursor": "q:same"}).status_code == 400
+        assert http.get("/v2/projects/s/batch-approvals", headers=headers,
+                        params={"archive_scope": "archived"}).status_code == 403

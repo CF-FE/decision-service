@@ -28,11 +28,12 @@
 
     <div id="workspace" hidden>
       <div class="controls">
-        <label class="project-label" for="project">项目</label>
+        <label id="project-label" class="project-label" for="project">项目</label>
         <select id="project"></select>
         <nav class="view-nav" aria-label="查看范围">
           <button type="button" class="view-button" data-view="registrations" aria-pressed="true">决策登记</button>
           <button type="button" class="view-button" data-view="audits" aria-pressed="false">审计与重点</button>
+          <button type="button" class="view-button" data-view="archive" aria-pressed="false">已归档</button>
         </nav>
       </div>
 
@@ -50,19 +51,22 @@
         <section class="panel ledger" aria-labelledby="ledger-title">
           <div class="panel-head"><h2 id="ledger-title" tabindex="-1">决策登记</h2><span id="row-count" role="status"></span></div>
           <form id="registration-filters" class="filters" aria-label="登记筛选">
+            <label id="archive-project-filter" hidden>项目<select id="archive-project"></select></label>
             <label>场景<input name="scene_query" type="search" placeholder="输入场景关键词"></label>
             <label>样本<select name="sample_kind"><option value="natural">自然登记</option><option value="exercise">演练</option><option value="">全部样本</option></select></label>
             <label>回执<select name="feedback_missing"><option value="">全部回执状态</option><option value="true">到期待补</option><option value="false">无到期缺项</option></select></label>
             <label id="review-status-filter">复核状态<select name="review_status"><option value="">全部</option><option value="approve">已认可</option><option value="disapprove">不认可</option></select></label>
-            <label>指标起始日期<input name="start" type="date" required></label>
-            <label>指标截止日期<input name="end" type="date" required></label>
+            <label data-metric-date>指标起始日期<input name="start" type="date" required></label>
+            <label data-metric-date>指标截止日期<input name="end" type="date" required></label>
             <button type="submit" class="button secondary">筛选</button>
           </form>
+          <p id="archive-batch-hint" class="notice" hidden>选择一个有复核权限的项目后可批量认可。</p>
           <div id="batch-panel" class="batch-panel" hidden>
             <div class="batch-actions">
-              <label class="batch-check"><input type="checkbox" id="select-batch-all" disabled>全选筛选结果<span id="batch-total"></span></label>
+              <label class="batch-check"><input type="checkbox" id="select-batch-all" disabled>全选筛选结果（含其他页）<span id="batch-total"></span></label>
               <button type="button" id="approve-batch" class="button primary" hidden>批量认可</button>
             </div>
+            <small id="batch-scope" hidden></small>
             <div id="batch-feedback" aria-live="polite" aria-atomic="true">
               <p id="batch-status" class="notice" hidden></p>
               <div id="batch-result"></div>
@@ -96,6 +100,31 @@
       <p id="editor-status" class="notice" role="status" hidden></p>
       <button type="submit" id="save-editor" class="button primary">保存意见</button>
     </form>
+  </dialog>
+  <dialog id="related-audit" aria-labelledby="related-audit-title">
+    <header class="dialog-head">
+      <h2 id="related-audit-title">关联审计</h2>
+      <button type="button" id="close-related-audit" class="button secondary" autofocus>关闭</button>
+    </header>
+    <div class="related-audit-body">
+      <ul id="related-audit-summaries" class="records related-audit-summaries" aria-label="关联审计状态" hidden></ul>
+      <nav class="related-audit-path" aria-label="关联审计位置">
+        <span id="related-audit-source"></span>
+        <span aria-hidden="true">›</span>
+        <span id="related-audit-count">关联审计</span>
+        <span id="related-audit-choice" hidden>
+          <span aria-hidden="true">›</span>
+          <select id="related-audit-select" aria-label="切换关联审计"></select>
+        </span>
+      </nav>
+      <div id="related-audit-content">
+        <p id="related-audit-list-status" class="notice" role="status" hidden></p>
+        <button type="button" id="more-related-audits" class="button secondary" hidden>加载更多关联审计</button>
+        <p id="related-audit-save-status" class="notice" role="status" hidden></p>
+        <div id="related-audit-detail" aria-busy="false" tabindex="-1"></div>
+      </div>
+      <div id="related-audit-editor" hidden></div>
+    </div>
   </dialog>
 </body>
 </html>

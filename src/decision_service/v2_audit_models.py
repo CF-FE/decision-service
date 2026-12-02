@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from .models import MulticaOrigin as Thread
-from .v2_ledger import RegistrationID
+from .v2_ledger import RegistrationArchiveScope, RegistrationID
 
 
 Ref = Annotated[str, StringConstraints(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")]
@@ -55,6 +55,7 @@ class ApprovalBatch(Payload):
     items: Annotated[list[ApprovalTarget], Field(min_length=1)]
     selected: Annotated[list[ApprovalTarget], Field(min_length=1)] | None = None
     operation_id: Ref | None = None
+    archive_scope: RegistrationArchiveScope | None = None
 
     @model_validator(mode="after")
     def explicit_selection(self):

@@ -1,6 +1,7 @@
 """Chromium verification of ordinary opinions, project names, and batch approvals."""
 
 import argparse
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -56,9 +57,11 @@ def verify(browser, expect, root, screenshots=None):
         page = context.new_page()
         page_errors = []
         page.on("pageerror", lambda error: page_errors.append(str(error)))
+        registered_at = datetime.now(timezone.utc).isoformat()
 
         def put(identifier, *, revision=1, scene="cover.Same_图", kind="exercise", long=False):
             payload = example(registration_id=identifier, revision=revision, origin=None, scene_id=scene,
+                              registered_at=registered_at,
                               sample_kind=kind, subject_ref={"task_id": identifier, "unit_id": "main",
                                                             "unit_id_source": "adapter"})
             if long:
@@ -66,7 +69,7 @@ def verify(browser, expect, root, screenshots=None):
                     f"原始证据 {n} " + "装配复核内容" * 25 for n in range(24)
                 ]
             if revision == 2:
-                payload["node"]["recheck_at"] = "2026-12-02T00:00:00Z"
+                payload["node"]["recheck_at"] = "2099-12-02T00:00:00Z"
             reply = context.request.post(project + "/registrations", data=payload,
                                          headers={"Authorization": "Bearer producer"})
             assert reply.ok, reply.text()
@@ -375,6 +378,35 @@ def verify(browser, expect, root, screenshots=None):
         assert positions() == before
         page.unroute(stale_url)
 
+        related_ids = []
+        for scope_id, scope in (("cover", "封面"), ("inside", "内页")):
+            reply = context.request.post(project + "/audits", headers={"Origin": base}, data={
+                "operation_id": f"fixture-{scope_id}", "registration_id": "case-14", "seen_revision": 1,
+                "source": "human", "opinion": "approve", "reason": "初次复核",
+                "claim": {"step": "print", "statement": "同名审计", "scope": scope, "evidence_refs": ["fixture"]},
+            })
+            assert reply.ok, reply.text()
+            related_ids.append(reply.json()["audit_id"])
+        sibling, target = related_ids
+        trigger = detail.get_by_role("button", name="查看关联审计", exact=True)
+        trigger.click()
+        related = page.get_by_role("dialog", name="关联审计")
+        related.get_by_role("button", name=re.compile(target[-6:])).click()
+        expect(related.get_by_role("combobox", name="切换关联审计")).to_have_value(target)
+        related.get_by_role("button", name="不认可", exact=True).click()
+        expect(page.locator("dialog[open]")).to_have_count(1)
+        related.get_by_role("textbox", name="异议", exact=True).fill("只对内页事项补充异议")
+        related.get_by_role("button", name="保存意见", exact=True).click()
+        expect(related.locator("#related-audit-save-status")).to_contain_text("已保存")
+        by_id = {entry["audit_id"]: entry for entry in audits(registration_id="case-14")}
+        assert len(by_id[sibling]["opinions"]) == 1
+        assert [opinion["reason"] for opinion in by_id[target]["opinions"]] == ["初次复核", "只对内页事项补充异议"]
+        page.keyboard.press("Escape")
+        expect(trigger).to_be_focused()
+        expect(short_row).to_have_attribute("aria-current", "true")
+        expect(registration_form.get_by_label("场景")).to_have_value("cover")
+        assert positions() == before
+
         page.set_viewport_size({"width": 390, "height": 844})
         long_row.click()
         expect(detail.locator(".detail-title")).to_contain_text("case-15")
@@ -411,7 +443,7 @@ def main():
             verify(browser, expect, Path(folder), args.screenshots)
     print(json.dumps({"browser": "chromium", "scoped_project_names": True, "ordinary_opinion_retry": True,
                       "scene_query_and_pagination": True, "batch_opinion_retry": True,
-                      "selection_and_sticky_detail": True}))
+                      "selection_and_sticky_detail": True, "related_audit_claim_and_focus": True}))
 
 
 if __name__ == "__main__":

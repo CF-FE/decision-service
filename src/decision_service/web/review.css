@@ -13,6 +13,8 @@
   --green-wash: #e4f1e9;
   --warning-ink: #7b4513;
   --warning-paper: #f7ebd8;
+  --info-ink: #214c70;
+  --info-paper: #e7f1fa;
   --error-ink: #8c2c2d;
   --error-paper: #fae9e7;
   --radius: 8px;
@@ -99,6 +101,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .record:focus-visible { outline-offset: -3px; }
 .record strong { font-size: 15px; font-weight: 660; overflow-wrap: anywhere; }
 .record .record-code { display: block; font-size: 12px; }
+.record .archive-record-source { display: block; color: var(--quiet-ink); overflow-wrap: anywhere; }
 .record-end { display: grid; justify-items: end; gap: 4px; color: var(--quiet-ink); font-size: 12px; }
 .record-state { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .review-reason { white-space: pre-wrap; }
@@ -106,6 +109,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .pager:has(button:not([hidden])) { padding: 12px 16px; border-top: 1px solid var(--line); }
 .chip { display: inline-flex; justify-content: center; border-radius: 4px; padding: 3px 7px; background: var(--wash); color: var(--secondary-ink); font-size: 12px; font-weight: 650; line-height: 1.4; }
 .chip.ok { color: var(--green-strong); background: var(--green-wash); }
+.chip.active { color: var(--info-ink); background: var(--info-paper); }
 .chip.wait { color: var(--warning-ink); background: var(--warning-paper); }
 .chip.alert { color: var(--error-ink); background: var(--error-paper); }
 
@@ -154,6 +158,20 @@ dialog { width: min(calc(100% - 32px), 500px); max-height: calc(100dvh - 32px); 
 dialog::backdrop { background: rgb(25 38 32 / 38%); }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 8px; }
 .dialog-head h2 { font-size: 20px; }
+#related-audit { width: min(calc(100% - 24px), 760px); overflow: hidden; padding: 0; }
+#related-audit .dialog-head { min-height: 56px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.related-audit-body { max-height: calc(100dvh - 100px); overflow: auto; overscroll-behavior: contain; padding: 16px; }
+.related-audit-summaries { max-height: min(146px, 29dvh); overflow-y: auto; margin: 0 0 12px; border-block: 1px solid var(--line); }
+.related-audit-summaries .record { min-height: 36px; padding: 5px 8px; gap: 8px; }
+.related-audit-summaries .record small { display: block; overflow-wrap: anywhere; color: var(--quiet-ink); }
+.related-audit-summaries .record:disabled { cursor: default; }
+.related-audit-path { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--secondary-ink); }
+.related-audit-path > span { max-width: 100%; overflow-wrap: anywhere; }
+#related-audit-choice { display: flex; min-width: 0; align-items: center; gap: 6px; }
+#related-audit-select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+#related-audit-detail { min-width: 0; margin-top: 12px; }
+#related-audit-editor { margin-top: 12px; }
+#related-audit-editor .dialog-head { padding-inline: 0; }
 
 @media (min-width: 851px) {
   .dossier {

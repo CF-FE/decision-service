@@ -4,7 +4,10 @@ const $ = (id) => document.getElementById(id);
 const state = {
   callerScope: null, project: null, view: "registrations", filters: {}, items: [], cursor: null,
   selected: null, listVersion: 0, detailVersion: 0, detailKey: null, metricsVersion: 0,
-  pollsVersion: 0, groups: [], editor: null,
+  pollsVersion: 0, groups: [], editor: null, projects: [], archiveProject: null, auditProject: null,
+  selectedProject: null, archiveAsOf: null, archiveTimer: null, archiveRefreshDue: false, filtersDirty: false,
+  registrationFilters: {registrations: {sample_kind: "natural"}, archive: {}},
+  relatedAudit: null,
   batch: null, batchVersion: 0, batchPending: false, batchSelected: new Set(), batchOperation: null,
 };
 const textFor = {
@@ -82,11 +85,29 @@ async function api(path, options = {}) {
   return data;
 }
 
-function projectPath(suffix) {
-  return `projects/${encodeURIComponent(state.project.project_id)}/${suffix}`;
+function registrationView() { return state.view !== "audits"; }
+
+function workingProject() {
+  if (state.view === "archive") return state.archiveProject;
+  return state.view === "audits" ? state.auditProject || state.project : state.project;
 }
 
-function canReview() { return Boolean(state.callerScope && state.project?.permissions.includes("review")); }
+function projectPath(suffix, project = workingProject()?.project_id) {
+  return `projects/${encodeURIComponent(project)}/${suffix}`;
+}
+
+function canReview(project = workingProject()?.project_id) {
+  return Boolean(state.callerScope && state.projects.find((item) => item.project_id === project)
+    ?.permissions.includes("review"));
+}
+
+function readableProjects() {
+  return state.projects.filter(({permissions}) => permissions.includes("read") || permissions.includes("audit"));
+}
+
+function projectCaption(projectId) {
+  return [...$("project").options].find((option) => option.value === projectId)?.text || projectId;
+}
 
 function showError(error, node) {
   if (error.status === 401) showLogin(error.message);
@@ -94,8 +115,20 @@ function showError(error, node) {
 }
 
 function showLogin(message = "") {
+  if (state.editor?.related) closeEditor(false);
   state.callerScope = null;
   state.project = null;
+  state.view = "registrations";
+  state.projects = [];
+  state.filters = {};
+  state.registrationFilters = {registrations: {sample_kind: "natural"}, archive: {}};
+  $("audit-filters").reset();
+  resetMetricDates();
+  state.archiveProject = null;
+  state.auditProject = null;
+  state.archiveAsOf = null;
+  state.archiveRefreshDue = false;
+  clearTimeout(state.archiveTimer);
   state.listVersion += 1;
   state.detailVersion += 1;
   state.detailKey = null;
@@ -103,6 +136,7 @@ function showLogin(message = "") {
   state.pollsVersion += 1;
   state.items = [];
   state.selected = null;
+  state.selectedProject = null;
   state.groups = [];
   state.editor = null;
   state.batch = null;
@@ -110,6 +144,8 @@ function showLogin(message = "") {
   state.batchSelected.clear();
   state.batchOperation = null;
   $("batch-result").replaceChildren();
+  state.relatedAudit = null;
+  if ($("related-audit").open) $("related-audit").close();
   if ($("editor").open) $("editor").close();
   for (const id of ["rows", "detail", "project", "metric-grid", "metric-group", "editor-fields"]) {
     $(id).replaceChildren();
@@ -126,6 +162,7 @@ async function loadProjects() {
   try {
     const {projects, caller_scope: callerScope} = await api("projects");
     if (!Array.isArray(projects)) throw new Error(errors.invalid_response);
+    state.projects = projects;
     state.callerScope = typeof callerScope === "string" && callerScope.trim() ? callerScope : null;
     $("login").hidden = true;
     $("signout").hidden = false;
@@ -135,6 +172,9 @@ async function loadProjects() {
       const caption = names.get(name) > 1 ? `${name}（${id}）` : name || id;
       return new Option(caption, id);
     }));
+    $("archive-project").replaceChildren(new Option("全部可查看项目", ""),
+      ...readableProjects().map(({project_id: id}) => new Option(projectCaption(id), id)));
+    $("archive-project").value = state.archiveProject?.project_id || "";
     if (!projects.length) {
       $("workspace").hidden = true;
       notice($("global-status"), "当前会话没有可访问的项目。");
@@ -143,6 +183,7 @@ async function loadProjects() {
     notice($("global-status"), "");
     const change = () => {
       state.project = projects.find(({project_id}) => project_id === $("project").value);
+      state.auditProject = null;
       loadView();
     };
     $("project").onchange = change;
@@ -160,6 +201,14 @@ async function loadProjects() {
 function localDay(date) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
     .map((part) => String(part).padStart(2, "0")).join("-");
+}
+
+function resetMetricDates() {
+  const end = new Date();
+  const start = new Date(end);
+  start.setDate(start.getDate() - 29);
+  $("registration-filters").elements.start.value = localDay(start);
+  $("registration-filters").elements.end.value = localDay(end);
 }
 
 function displayDate(value) {
@@ -238,7 +287,7 @@ async function loadMetrics(filters) {
     $("metric-group-label").hidden = true;
     $("metric-grid").replaceChildren(empty("正在计算指标…"));
     $("metrics-window").textContent = "";
-    const data = await api(projectPath(`metrics?${query}`));
+    const data = await api(projectPath(`metrics?${query}`, state.project.project_id));
     if (version !== state.metricsVersion) return;
     state.groups = data.groups;
     if (!Array.isArray(state.groups)) throw new Error(errors.invalid_response);
@@ -282,25 +331,49 @@ function filtersFrom(id) {
   return Object.fromEntries([...new FormData($(id))].map(([key, value]) => [key, value.trim()]));
 }
 
-function loadView() {
+function loadView(applyFilters = false) {
+  const archived = state.view === "archive";
+  const registrations = registrationView();
   state.selected = null;
+  state.selectedProject = null;
   state.detailKey = null;
   state.detailVersion += 1;
+  state.filtersDirty = false;
   $("return-to-records").hidden = true;
   $("detail").setAttribute("aria-busy", "false");
-  $("detail").replaceChildren(empty(state.view === "registrations" ? "选择一笔登记查看详情。" : "选择一项审计，查看原意见和处置。"));
-  $("registration-filters").hidden = state.view !== "registrations";
-  $("review-status-filter").hidden = !canReview();
-  if (!canReview()) $("registration-filters").elements.review_status.value = "";
-  $("audit-filters").hidden = state.view !== "audits";
-  $("ledger-title").textContent = state.view === "registrations" ? "决策登记" : "审计与重点";
+  $("detail").replaceChildren(empty(registrations ? "选择一笔登记查看详情。" : "选择一项审计，查看原意见和处置。"));
+  $("project-label").hidden = archived;
+  $("project").hidden = archived;
+  if (!archived) $("project").value = workingProject().project_id;
+  $("archive-project-filter").hidden = !archived;
+  for (const date of document.querySelectorAll("[data-metric-date]")) {
+    date.hidden = archived;
+    date.querySelector("input").disabled = archived;
+  }
+  $("registration-filters").hidden = !registrations;
+  $("review-status-filter").hidden = archived && !workingProject()
+    ? !readableProjects().some(({project_id: id}) => canReview(id)) : !canReview();
+  if (registrations && !applyFilters) {
+    for (const name of registrationFilters) {
+      $("registration-filters").elements[name].value = state.registrationFilters[state.view][name] || "";
+    }
+  }
+  if ($("review-status-filter").hidden) $("registration-filters").elements.review_status.value = "";
+  $("audit-filters").hidden = registrations;
+  $("batch-panel").hidden = !registrations || !canReview();
+  $("archive-batch-hint").hidden = !archived || Boolean(workingProject()) || $("review-status-filter").hidden;
+  $("metrics").hidden = archived;
+  $("ledger-title").textContent = archived ? "已归档" : registrations ? "决策登记" : "审计与重点";
   for (const tab of document.querySelectorAll("[data-view]")) {
     tab.setAttribute("aria-pressed", String(tab.dataset.view === state.view));
   }
   const metricFilters = filtersFrom("registration-filters");
-  state.filters = state.view === "registrations" ? metricFilters : filtersFrom("audit-filters");
-  loadBatchPreview();
-  loadMetrics(metricFilters);
+  if (registrations && applyFilters) {
+    state.registrationFilters[state.view] = Object.fromEntries(registrationFilters.map((name) => [name, metricFilters[name]]));
+  }
+  state.filters = registrations ? metricFilters : filtersFrom("audit-filters");
+  if (!archived) loadMetrics(metricFilters);
+  else state.metricsVersion += 1;
   loadPolls();
   loadRows();
 }
@@ -315,6 +388,10 @@ function updateBatchControls() {
   all.checked = count > 0 && count === total;
   all.indeterminate = count > 0 && count < total;
   all.disabled = state.batchPending || !total;
+  $("batch-scope").hidden = !count;
+  if (count) {
+    $("batch-scope").textContent = `${projectCaption(workingProject().project_id)} · ${state.view === "archive" ? "已归档" : "最近 7 天"}`;
+  }
   $("batch-total").textContent = state.batch ? `（${total} 条）` : "";
   approve.hidden = !count;
   approve.textContent = state.batchPending ? "正在认可…" : `批量认可（${count} 条）`;
@@ -343,17 +420,18 @@ function resetBatch(preserveResult = false) {
 }
 
 async function loadBatchPreview(preserveResult = false) {
-  resetBatch(preserveResult);
+  if (state.filtersDirty || !state.archiveAsOf) return;
   const version = state.batchVersion;
-  $("batch-panel").hidden = state.view !== "registrations" || !canReview();
+  $("batch-panel").hidden = !registrationView() || !canReview();
   if ($("batch-panel").hidden) return;
   if (!preserveResult) notice($("batch-status"), "正在读取可选登记…");
-  const query = new URLSearchParams();
+  const archiveScope = state.view === "archive" ? "archived" : "current";
+  const query = new URLSearchParams({archive_scope: archiveScope, archive_as_of: state.archiveAsOf});
   for (const key of registrationFilters) if (state.filters[key]) query.set(key, state.filters[key]);
   try {
     const preview = await api(projectPath(`batch-approvals?${query}`));
     if (version !== state.batchVersion) return;
-    if (!Array.isArray(preview.items) || typeof preview.snapshot !== "string") throw new Error(errors.invalid_response);
+    if (!Array.isArray(preview.items) || typeof preview.snapshot !== "string" || preview.archive_scope !== archiveScope) throw new Error(errors.invalid_response);
     state.batch = {...preview, revisions: new Map(preview.items.map((item) => [item.registration_id, item.revision]))};
     if (!preserveResult) notice($("batch-status"), "");
     updateBatchControls();
@@ -364,9 +442,9 @@ async function loadBatchPreview(preserveResult = false) {
   }
 }
 
-function renderBatchResult(items) {
+function renderBatchResult(items, project) {
   const labels = {approved: "已认可", already_approved: "此前已认可", changed: "修订已变",
-    unavailable: "记录不可用", superseded: "重试时意见已更新"};
+    unavailable: "记录不可用", superseded: "重试时意见已更新", scope_changed: "归档范围已变"};
   const counts = Object.fromEntries(Object.keys(labels).map((key) => [key, 0]));
   const list = element("ul");
   for (const item of items) {
@@ -374,12 +452,13 @@ function renderBatchResult(items) {
     counts[item.status] += 1;
     const entry = element("li", `${item.registration_id} · 修订 ${item.revision} · ${labels[item.status]}`);
     if (item.current_revision) entry.append(`（当前 ${item.current_revision}）`);
-    if (item.audit_id) entry.append(" ", button("查看审计", () => navigateAudit(item.audit_id)));
+    if (item.audit_id) entry.append(" ", button("查看审计", () => navigateAudit(item.audit_id, "", project)));
     list.append(entry);
   }
   const details = element("details");
   details.append(element("summary", `本次认可 ${counts.approved} 条 · 此前已认可 ${counts.already_approved} 条 · ` +
     `修订已变 ${counts.changed} 条 · 不可用 ${counts.unavailable} 条` +
+    (counts.scope_changed ? ` · 归档范围已变 ${counts.scope_changed} 条` : "") +
     (counts.superseded ? ` · 意见已更新 ${counts.superseded} 条` : "")), list);
   $("batch-result").replaceChildren(details);
   notice($("batch-status"), counts.approved ? "批量认可已处理。" : "本次没有新增认可，请查看处理结果。");
@@ -388,11 +467,11 @@ function renderBatchResult(items) {
 async function approveBatch() {
   if (state.batchPending || !state.batch || !state.batchSelected.size) return;
   const version = state.batchVersion;
-  const project = state.project.project_id;
-  const {items: targets, snapshot} = state.batch;
+  const project = workingProject().project_id;
+  const {items: targets, snapshot, archive_scope} = state.batch;
   const selected = targets.filter((item) => state.batchSelected.has(item.registration_id));
   state.batchOperation ||= crypto.randomUUID();
-  const body = {items: targets, snapshot, selected, operation_id: state.batchOperation};
+  const body = {items: targets, snapshot, selected, archive_scope, operation_id: state.batchOperation};
   state.batchPending = true;
   updateBatchControls();
   $("batch-result").replaceChildren();
@@ -403,17 +482,17 @@ async function approveBatch() {
     });
     if (version !== state.batchVersion) return;
     if (!Array.isArray(items)) throw new Error(errors.invalid_response);
-    renderBatchResult(items);
+    renderBatchResult(items, project);
     state.batchSelected.clear();
     state.batchOperation = null;
     const detail = $("my-registration-review");
-    const opened = items.find((item) => item.registration_id === state.selected);
+    const opened = state.selectedProject === project && items.find((item) => item.registration_id === state.selected);
     reflectReviewResults(items);
     if (opened) {
       const [id, revision] = JSON.parse(state.detailKey || "[]");
       if (id && (!detail || (opened.status === "changed" && revision == null))) {
         state.detailKey = null;
-        loadDetail(id, revision ?? undefined);
+        loadDetail(id, revision ?? undefined, false, project);
       } else if (detail?.dataset.registration === opened.registration_id
           && Number(detail.dataset.revision) === opened.revision && Object.hasOwn(opened, "review_opinion")) {
         refreshOwnReview(opened, project, false);
@@ -428,6 +507,7 @@ async function approveBatch() {
   } finally {
     state.batchPending = false;
     updateBatchControls();
+    refreshArchiveIfDue();
   }
 }
 
@@ -454,10 +534,42 @@ async function loadPolls() {
   }
 }
 
-async function loadRows(append = false, refill = 0) {
+function scheduleArchiveRefresh(page) {
+  clearTimeout(state.archiveTimer);
+  if (!page.archive_refresh_at) return;
+  const delay = Date.parse(page.archive_refresh_at) - Date.parse(page.as_of);
+  if (!Number.isFinite(delay)) return;
+  state.archiveTimer = setTimeout(() => {
+    state.archiveRefreshDue = true;
+    refreshArchiveIfDue();
+  }, Math.min(2147483647, Math.max(5, delay + 5)));
+}
+
+function refreshArchiveIfDue() {
+  if (!state.archiveRefreshDue || !registrationView() || !state.project
+      || state.batchPending || state.batchOperation || state.filtersDirty
+      || $("editor").open || $("related-audit").open) return;
+  loadRows(false, Math.max(30, state.items.length), true);
+}
+
+async function loadRows(append = false, refill = 0, preserveBatchResult = false) {
   const version = ++state.listVersion;
   const query = new URLSearchParams({limit: "30"});
-  const keys = state.view === "registrations"
+  const archive = registrationView();
+  const project = workingProject();
+  const globalArchive = state.view === "archive" && !project;
+  const path = globalArchive ? "archived-registrations" : projectPath(archive ? "registrations" : "audits");
+  if (archive) {
+    if (!globalArchive) query.set("archive_scope", state.view === "archive" ? "archived" : "current");
+    if (append) query.set("archive_as_of", state.archiveAsOf);
+  }
+  if (!append) {
+    clearTimeout(state.archiveTimer);
+    state.archiveRefreshDue = false;
+    state.archiveAsOf = null;
+    resetBatch(preserveBatchResult);
+  }
+  const keys = archive
     ? registrationFilters : ["scene_query", "registration_id", "pending_only"];
   for (const key of keys) if (state.filters[key]) query.set(key, state.filters[key]);
   if (append) query.set("cursor", state.cursor);
@@ -473,11 +585,19 @@ async function loadRows(append = false, refill = 0) {
   try {
     const loaded = [];
     let cursor;
+    let firstPage;
     do {
-      const page = await api(projectPath(`${state.view}?${query}`));
+      const page = await api(`${path}?${query}`);
       if (version !== state.listVersion) return;
       if (!Array.isArray(page.items)) throw new Error(errors.invalid_response);
       if (page.next_cursor && query.get("cursor") === page.next_cursor) throw new Error(errors.invalid_response);
+      if (!firstPage) firstPage = page;
+      if (archive) {
+        if (!page.archive_as_of || (query.has("archive_as_of") && query.get("archive_as_of") !== page.archive_as_of)) {
+          throw new Error(errors.invalid_response);
+        }
+        query.set("archive_as_of", page.archive_as_of);
+      }
       loaded.push(...page.items);
       cursor = page.next_cursor;
       if (cursor) query.set("cursor", cursor);
@@ -486,12 +606,17 @@ async function loadRows(append = false, refill = 0) {
     else state.items = loaded;
     state.cursor = cursor;
     renderRows();
+    if (archive && !append) {
+      state.archiveAsOf = firstPage.archive_as_of;
+      scheduleArchiveRefresh(firstPage);
+      loadBatchPreview(preserveBatchResult);
+    }
   } catch (error) {
     if (version !== state.listVersion) return;
     if (error.status === 401) showLogin(error.message);
     else {
       const failure = empty(error.message);
-      failure.append(" ", button("重试", () => loadRows(append, refill)));
+      failure.append(" ", button("重试", () => loadRows(append, refill, preserveBatchResult)));
       if (append || refill) $("rows").append(failure);
       else $("rows").replaceChildren(failure);
     }
@@ -505,31 +630,49 @@ async function loadRows(append = false, refill = 0) {
 
 function renderRows() {
   const scrollTop = $("rows").scrollTop;
-  $("row-count").textContent = `已载入 ${state.items.length} 项`;
+  $("row-count").textContent = (state.view === "registrations" ? "最近 7 天 · " : "") + `已载入 ${state.items.length} 项`;
   $("more").hidden = !state.cursor;
   if (!state.items.length) {
-    $("rows").replaceChildren(empty(state.view === "registrations" ? "没有符合条件的登记。" : "没有符合条件的审计事项。"));
+    const archiveFiltered = state.archiveProject || registrationFilters.some((key) => state.filters[key]);
+    const message = state.view === "archive"
+      ? archiveFiltered ? "没有符合筛选条件的归档登记。" : "暂无归档登记。"
+      : registrationView() ? "没有符合条件的登记。" : "没有符合条件的审计事项。";
+    const noRows = empty(message);
+    if (state.view === "archive" && archiveFiltered) {
+      noRows.append(" ", button("清除筛选", () => {
+        state.registrationFilters.archive = {};
+        state.archiveProject = null;
+        $("archive-project").value = "";
+        loadView();
+      }));
+    }
+    $("rows").replaceChildren(noRows);
     return;
   }
   const list = element("ul", null, "records");
   for (const item of state.items) {
     const audit = state.view === "audits";
     const id = audit ? item.audit_id : item.registration_id;
+    const project = item.project_id || workingProject()?.project_id;
     const title = audit ? item.claim?.statement || item.registration_id : item.scene_id;
-    const subtitle = audit ? `${item.registration_id} · ${id}` : `${item.subject_ref.task_id} · ${item.registration_id}`;
+    const subtitle = audit ? `${item.registration_id} · ${id}`
+      : state.view === "archive" ? `${projectCaption(project)} · 产物版本 ${item.artifact_version}`
+      : `${item.subject_ref.task_id} · ${item.registration_id}`;
     const row = element("li");
     const control = element("button", null, "record");
     control.type = "button";
     control.dataset.record = id;
-    control.setAttribute("aria-current", String(id === state.selected));
+    control.dataset.project = project;
+    control.setAttribute("aria-current", String(id === state.selected && project === state.selectedProject));
     const left = element("span");
-    left.append(element("strong", title), element("small", subtitle, "record-code"));
+    left.append(element("strong", title),
+      element("small", subtitle, state.view === "archive" ? "archive-record-source" : "record-code"));
     const right = element("span", null, "record-end");
     const due = item.outstanding_events?.some((event) => event.due);
     const badges = element("span", null, "record-state");
-    badges.append(audit ? chip(auditStatus(item)) : chip(item.decision.path, "wait"));
+    badges.append(audit ? auditStateChip(item) : chip(item.decision.path, "wait"));
     if (!audit && due) badges.append(chip("到期待补", "alert"));
-    if (!audit && canReview()) {
+    if (!audit && canReview(project)) {
       const review = element("span");
       review.dataset.reviewStatus = "";
       review.append(reviewChip(item.review_opinion));
@@ -540,10 +683,10 @@ function renderRows() {
     control.append(left, right);
     control.addEventListener("click", () => {
       const detail = $("my-registration-review");
-      if (!audit && detail?.dataset.registration === id && Number(detail.dataset.revision) !== item.revision) {
+      if (!audit && detail?.dataset.project === project && detail?.dataset.registration === id && Number(detail.dataset.revision) !== item.revision) {
         state.detailKey = null;
       }
-      loadDetail(id, undefined, true);
+      loadDetail(id, undefined, true, project);
     });
     if (!audit && canReview()) {
       row.className = "selectable-record";
@@ -558,6 +701,7 @@ function renderRows() {
         state.batchOperation = null;
         clearBatchFeedback();
         updateBatchControls();
+        refreshArchiveIfDue();
       });
       const selection = element("label", null, "batch-check record-select");
       selection.append(checkbox);
@@ -584,50 +728,55 @@ function reviewDetail(record) {
   ]));
   detail.id = "my-registration-review";
   detail.dataset.registration = record.registration_id;
+  detail.dataset.project = record.project_id;
   detail.dataset.revision = record.revision;
   return detail;
 }
 
-function reflectReviewResults(results) {
+function reflectReviewResults(results, project = workingProject()?.project_id) {
   const originalSize = state.items.length;
   const reviewFilter = state.filters.review_status;
   const updates = new Map(results.filter((item) => Object.hasOwn(item, "review_opinion"))
     .map((item) => [item.registration_id, item]));
-  const rows = new Map([...$("rows").querySelectorAll("[data-record]")].map((row) => [row.dataset.record, row]));
+  const rows = new Map([...$("rows").querySelectorAll("[data-record]")]
+    .filter((row) => row.dataset.project === project).map((row) => [row.dataset.record, row]));
   for (const item of state.items) {
-    const result = updates.get(item.registration_id);
+    const result = item.project_id === project && updates.get(item.registration_id);
     if (!result || item.revision !== result.revision) continue;
     item.review_opinion = result.review_opinion;
     rows.get(item.registration_id)?.querySelector("[data-review-status]")?.replaceChildren(reviewChip(result.review_opinion));
   }
-  const changed = results.some((item) => item.status === "changed");
+  const changed = results.some((item) => item.status === "changed" || item.status === "scope_changed");
   if (!changed && !(reviewFilter && updates.size)) return;
   if (reviewFilter) {
     state.items = state.items.filter((item) => item.review_opinion === reviewFilter);
     renderRows();
   }
-  loadBatchPreview(true);
-  loadRows(false, Math.max(30, originalSize));
+  loadRows(false, Math.max(30, originalSize), true);
 }
 
 async function refreshOwnReview(registration, project, reflectRows = true) {
   const id = registration.registration_id;
   const revision = registration.revision;
-  if (state.view !== "registrations" || state.project?.project_id !== project) return;
+  if (!registrationView()) return;
   const detailVersion = state.detailVersion;
   const filterVersion = state.batchVersion;
   try {
-    const record = await api(projectPath(`registrations/${encodeURIComponent(id)}?revision=${revision}`));
-    if (state.view !== "registrations" || state.project?.project_id !== project) return;
+    const record = await api(projectPath(`registrations/${encodeURIComponent(id)}?revision=${revision}`, project));
+    if (!registrationView()) return;
     const section = $("my-registration-review");
     if (detailVersion === state.detailVersion &&
-        section?.dataset.registration === id && Number(section.dataset.revision) === revision) {
+        section?.dataset.registration === id && section.dataset.project === project && Number(section.dataset.revision) === revision) {
       section.replaceWith(reviewDetail(record));
     }
-    if (reflectRows && filterVersion === state.batchVersion) reflectReviewResults([record]);
+    if (reflectRows && filterVersion === state.batchVersion) {
+      if (workingProject()?.project_id === project || (state.view === "archive" && !workingProject())) {
+        reflectReviewResults([record], project);
+      }
+    }
     return record;
   } catch (error) {
-    if (state.view !== "registrations" || state.project?.project_id !== project) return;
+    if (!registrationView()) return;
     if (detailVersion === state.detailVersion) state.detailKey = null;
     notice($("global-status"), "意见已保存，当前复核状态暂未读回。", "error");
   }
@@ -639,8 +788,8 @@ function revealMobileDetail() {
   $("detail").closest(".dossier").scrollIntoView({block: "start"});
 }
 
-async function loadDetail(id, revision, reveal = false) {
-  const key = JSON.stringify([id, revision]);
+async function loadDetail(id, revision, reveal = false, project = workingProject()?.project_id) {
+  const key = JSON.stringify([id, revision, project]);
   const detail = $("detail");
   if (key === state.detailKey && (reveal || detail.getAttribute("aria-busy") === "true")) {
     if (reveal && detail.getAttribute("aria-busy") === "false") revealMobileDetail();
@@ -649,18 +798,19 @@ async function loadDetail(id, revision, reveal = false) {
   state.detailKey = key;
   const version = ++state.detailVersion;
   state.selected = id;
+  state.selectedProject = project;
   $("return-to-records").hidden = false;
   for (const row of $("rows").querySelectorAll("[data-record]")) {
-    row.setAttribute("aria-current", String(row.dataset.record === id));
+    row.setAttribute("aria-current", String(row.dataset.record === id && row.dataset.project === project));
   }
   detail.setAttribute("aria-busy", "true");
   detail.replaceChildren(empty("正在读取详情…"));
   detail.scrollTop = 0;
   try {
-    const suffix = `${state.view}/${encodeURIComponent(id)}${revision ? `?revision=${revision}` : ""}`;
-    const record = await api(projectPath(suffix));
+    const suffix = `${registrationView() ? "registrations" : "audits"}/${encodeURIComponent(id)}${revision ? `?revision=${revision}` : ""}`;
+    const record = await api(projectPath(suffix, project));
     if (version !== state.detailVersion) return;
-    if (state.view === "registrations") renderRegistration(record);
+    if (registrationView()) renderRegistration(record);
     else renderAudit(record);
   } catch (error) {
     if (version !== state.detailVersion) return;
@@ -668,7 +818,7 @@ async function loadDetail(id, revision, reveal = false) {
     if (error.status === 401) showLogin(error.message);
     else {
       const failure = empty(error.message);
-      failure.append(" ", button("重试", () => loadDetail(id, revision)));
+      failure.append(" ", button("重试", () => loadDetail(id, revision, false, project)));
       detail.replaceChildren(failure);
     }
   } finally {
@@ -716,37 +866,207 @@ function recordFormHeading(titleText, fields, action) {
   return form;
 }
 
-function registrationOpinion(registration, opinion) {
+function registrationOpinion(registration, opinion, related = null) {
   if (state.batchPending) {
     notice($("global-status"), "批量认可正在保存，请等待回执。");
     return;
   }
-  const project = state.project.project_id;
+  const project = registration.project_id;
   openEditor(`${label(opinion)}这次决策`, "保存意见", [
     {name: "reason", label: "异议", type: "textarea", required: opinion === "disapprove", maxLength: 4000},
-  ], projectPath("audits"), (values) => {
+  ], projectPath("audits", project), (values) => {
     const reason = values.reason.trim();
     if (opinion === "disapprove" && !reason) throw new Error("不认可时请填写异议。");
     return {registration_id: registration.registration_id, seen_revision: registration.revision,
-      source: "human", opinion, reason};
+      source: "human", opinion, reason, ...(related ? {claim: related.audit.claim} : {})};
   }, async (audit) => {
     const refreshed = await refreshOwnReview(registration, project);
-    if (refreshed) $("global-status").append(" ", button("查看审计", () => navigateAudit(audit.audit_id)));
-  }, crypto.randomUUID());
+    if (related) await refreshRelatedAfterSave(related, audit);
+    else if (refreshed) $("global-status").append(" ", button("查看审计", () => navigateAudit(audit.audit_id, "", project)));
+  }, crypto.randomUUID(), related);
 }
 
-function navigateAudit(auditId, registrationId = "") {
+function navigateAudit(auditId, registrationId = "", project = workingProject()?.project_id) {
+  state.auditProject = state.projects.find(({project_id}) => project_id === project) || null;
   $("audit-filters").elements.registration_id.value = registrationId;
   $("audit-filters").elements.scene_query.value = "";
   state.view = "audits";
   loadView();
-  if (auditId) loadDetail(auditId, undefined, true);
+  if (auditId) loadDetail(auditId, undefined, true, project);
 }
 
-function navigateRegistration(registrationId, revision) {
-  state.view = "registrations";
+function navigateRegistration(registrationId, revision, project) {
+  state.view = project === state.project.project_id ? "registrations" : "archive";
   loadView();
-  loadDetail(registrationId, revision, true);
+  loadDetail(registrationId, revision, true, project);
+}
+
+function openRelatedAudits(record, trigger) {
+  const context = {project: record.project_id, registration: record.registration_id, trigger,
+    audits: new Map(), cursor: null, detailVersion: 0, selected: null};
+  state.relatedAudit = context;
+  const source = $("related-audit-source");
+  source.textContent = record.scene_id;
+  source.title = `${projectCaption(context.project)} · ${context.registration} · 产物版本 ${record.artifact_version}`;
+  $("related-audit-count").textContent = "关联审计";
+  $("related-audit-select").replaceChildren();
+  $("related-audit-summaries").replaceChildren();
+  $("related-audit-summaries").hidden = true;
+  $("related-audit-choice").hidden = true;
+  $("more-related-audits").hidden = true;
+  $("related-audit-detail").replaceChildren();
+  $("related-audit-detail").setAttribute("aria-busy", "false");
+  notice($("related-audit-save-status"), "");
+  $("related-audit").showModal();
+  $("related-audit").querySelector(".related-audit-body").scrollTop = 0;
+  loadRelatedAudits(context);
+}
+
+function relatedAuditCaption(item) {
+  const words = Array.from(item.claim.statement);
+  return words.length > 28 ? words.slice(0, 28).join("") + "…" : item.claim.statement;
+}
+
+function auditStateChip(record) {
+  const status = auditStatus(record);
+  if (["investigating", "maintenance"].includes(status)) return chip(status, "active");
+  if (["waiting_claim", "waiting_assignment", "waiting_maintainer"].includes(status)) return chip(status, "neutral");
+  return chip(status);
+}
+
+function updateRelatedSummary(context, item) {
+  const summaries = $("related-audit-summaries");
+  const select = $("related-audit-select");
+  const id = item.audit_id;
+  let entry = context.audits.get(id);
+  if (!entry) {
+    const control = button("", () => selectRelatedAudit(context, id));
+    control.className = "record";
+    control.disabled = state.editor?.related?.context === context;
+    const row = element("li");
+    row.append(control);
+    summaries.append(row);
+    const option = new Option("", id);
+    select.add(option);
+    entry = {control, option};
+    context.audits.set(id, entry);
+  }
+  entry.item = item;
+  entry.control.title = `${item.claim.statement} · 所见登记修订 ${item.seen_revision}`;
+  entry.control.setAttribute("aria-current", String(context.selected === id));
+  entry.control.replaceChildren(element("span"), auditStateChip(item));
+  summaries.hidden = false;
+}
+
+function labelRelatedChoices(context) {
+  const counts = new Map();
+  for (const {item} of context.audits.values()) {
+    const title = relatedAuditCaption(item);
+    counts.set(title, (counts.get(title) || 0) + 1);
+  }
+  for (const {item, control, option} of context.audits.values()) {
+    const title = relatedAuditCaption(item);
+    const disambiguator = counts.get(title) > 1 ? `修订 ${item.seen_revision} · ${item.audit_id.slice(-6)}` : "";
+    control.firstElementChild.replaceChildren(element("strong", title));
+    if (disambiguator) control.firstElementChild.append(element("small", disambiguator));
+    option.text = disambiguator ? `${title} · ${disambiguator}` : title;
+  }
+}
+
+function selectRelatedAudit(context, id) {
+  if (!context || state.relatedAudit !== context || !context.audits.has(id) || state.editor?.related) return;
+  context.selected = id;
+  $("related-audit-select").value = id;
+  for (const [auditId, entry] of context.audits) entry.control.setAttribute("aria-current", String(auditId === id));
+  const summaries = $("related-audit-summaries");
+  const viewport = summaries.getBoundingClientRect();
+  const selected = context.audits.get(id).control.getBoundingClientRect();
+  if (selected.top < viewport.top) summaries.scrollTop += selected.top - viewport.top;
+  if (selected.bottom > viewport.bottom) summaries.scrollTop += selected.bottom - viewport.bottom;
+  notice($("related-audit-save-status"), "");
+  loadRelatedAuditDetail(context, id);
+}
+
+async function loadRelatedAudits(context) {
+  if (!context || state.relatedAudit !== context) return;
+  const status = $("related-audit-list-status");
+  const more = $("more-related-audits");
+  const query = new URLSearchParams({registration_id: context.registration, limit: "6"});
+  if (context.cursor) query.set("cursor", context.cursor);
+  more.disabled = true;
+  notice(status, "正在读取关联审计…");
+  try {
+    const page = await api(projectPath(`audits?${query}`, context.project));
+    if (state.relatedAudit !== context || !$("related-audit").open) return;
+    if (!Array.isArray(page.items) || (page.next_cursor && page.next_cursor === context.cursor) ||
+        page.items.some((item) => item.project_id !== context.project || item.registration_id !== context.registration)) {
+      throw new Error(errors.invalid_response);
+    }
+    const select = $("related-audit-select");
+    const firstPage = !context.cursor;
+    context.cursor = page.next_cursor;
+    for (const item of page.items) updateRelatedSummary(context, item);
+    labelRelatedChoices(context);
+    $("related-audit-count").textContent = context.cursor
+      ? `关联审计（已载入 ${context.audits.size} 项）` : `关联审计（${context.audits.size} 项）`;
+    $("related-audit-choice").hidden = context.audits.size < 2;
+    more.hidden = !context.cursor;
+    notice(status, context.audits.size ? "" : "这笔登记暂无关联审计。");
+    if (firstPage && select.value) selectRelatedAudit(context, select.value);
+  } catch (error) {
+    if (state.relatedAudit !== context || !$("related-audit").open) return;
+    showError(error, status);
+    if (error.status !== 401) status.append(" ", button("重试", () => loadRelatedAudits(context)));
+  } finally {
+    if (state.relatedAudit === context) more.disabled = false;
+  }
+}
+
+async function loadRelatedAuditDetail(context, id) {
+  if (!context.audits.has(id)) return;
+  const version = ++context.detailVersion;
+  const matches = () => state.relatedAudit === context && $("related-audit").open && version === context.detailVersion;
+  const panel = $("related-audit-detail");
+  panel.setAttribute("aria-busy", "true");
+  panel.replaceChildren(empty("正在读取审计详情…"));
+  try {
+    const record = await api(projectPath(`audits/${encodeURIComponent(id)}`, context.project));
+    if (!matches()) return;
+    if (record.project_id !== context.project || record.registration_id !== context.registration || record.audit_id !== id) {
+      throw new Error(errors.invalid_response);
+    }
+    const registration = await api(projectPath(
+      `registrations/${encodeURIComponent(context.registration)}?revision=${record.seen_revision}`, context.project));
+    if (!matches()) return;
+    if (registration.project_id !== context.project || registration.registration_id !== context.registration ||
+        registration.revision !== record.seen_revision) {
+      throw new Error(errors.invalid_response);
+    }
+    updateRelatedSummary(context, record);
+    labelRelatedChoices(context);
+    renderAudit(record, panel, {context, registration, audit: record});
+    return true;
+  } catch (error) {
+    if (!matches()) return;
+    if (error.status === 401) showLogin(error.message);
+    else {
+      const failure = empty(error.message);
+      failure.append(" ", button("重试", () => loadRelatedAuditDetail(context, id)));
+      panel.replaceChildren(failure);
+    }
+  } finally {
+    if (matches()) panel.setAttribute("aria-busy", "false");
+  }
+}
+
+async function refreshRelatedAfterSave(related, audit) {
+  const context = related.context;
+  const matches = () => state.relatedAudit === context && $("related-audit").open && context.selected === audit.audit_id;
+  if (!matches()) return;
+  const confirmed = await loadRelatedAuditDetail(context, audit.audit_id);
+  if (!matches()) return;
+  notice($("related-audit-save-status"), confirmed ? "已保存。" : "已保存，详情暂未读回。", confirmed ? "success" : "error");
+  $("related-audit-detail").focus({preventScroll: true});
 }
 
 function eventReferences(value) {
@@ -756,15 +1076,15 @@ function eventReferences(value) {
 }
 
 function renderRegistration(record) {
-  const {subject_ref: subject, goal, rule, node, application, result, decision} = record;
+  const {subject_ref: subject, goal, rule, node, application, result, decision, project_id: project} = record;
   const candidateName = (id) => record.candidates.find((choice) => choice.candidate_id === id)?.description || id;
   const actions = element("div", null, "actions");
-  actions.append(button("查看关联审计", () => navigateAudit(null, record.registration_id)));
-  if (canReview()) actions.append(button("认可", () => registrationOpinion(record, "approve"), true),
+  actions.append(button("查看关联审计", (event) => openRelatedAudits(record, event.currentTarget)));
+  if (canReview(project)) actions.append(button("认可", () => registrationOpinion(record, "approve"), true),
     button("不认可", () => registrationOpinion(record, "disapprove")));
   const history = recordFormHeading("读取登记修订", [
     {name: "revision", label: "查看修订", type: "number", value: String(record.revision), min: 1},
-  ], (values) => loadDetail(record.registration_id, Number(values.get("revision"))));
+  ], (values) => loadDetail(record.registration_id, Number(values.get("revision")), false, project));
   const candidates = element("div");
   if (!record.candidates.length) candidates.append(element("p", "本次登记暂无候选。"));
   for (const candidate of record.candidates) {
@@ -775,11 +1095,11 @@ function renderRegistration(record) {
     candidates.append(item);
   }
   const outputs = [
-    title(record.scene_id, `${label(record.sample_kind)} · 登记修订 ${record.revision}`, record.registration_id),
+    title(record.scene_id, `${projectCaption(project)} · ${label(record.sample_kind)} · 登记修订 ${record.revision}`, record.registration_id),
     facts([["原任务", subject.task_id], ["工作单元", subject.unit_id], ["责任人", record.assignee],
       ["产物版本", record.artifact_version], ["登记时间", displayDate(record.registered_at)]]),
     actions,
-    ...(canReview() ? [reviewDetail(record)] : []),
+    ...(canReview(project) ? [reviewDetail(record)] : []),
     section("目标与判断", facts([["事前目标", goal.criterion], ["判断路径", chip(decision.path)],
       ["推荐候选", candidateName(decision.selected_candidate_id) || "未形成建议"],
       ["实际采用", candidateName(application?.effective_candidate_id) || "未确认"],
@@ -795,28 +1115,52 @@ function renderRegistration(record) {
       ...(result?.evidence_refs || [])])),
     section("反馈回执", facts([["已确认", references(eventReferences(record.accepted_feedback))],
       ["应收未确认", references(eventReferences(record.outstanding_events))]])),
-    section("登记历史", history, button("读取最新修订", () => loadDetail(record.registration_id)),
+    section("登记历史", history, button("读取最新修订", () => loadDetail(record.registration_id, undefined, false, project)),
       ...(record.previous_registration_id ? [button("查看上笔关联登记",
-        () => loadDetail(record.previous_registration_id))] : [])),
+        () => loadDetail(record.previous_registration_id, undefined, false, project))] : [])),
   ];
   if (record.case_refs?.length) outputs.push(section("采用的历史案例", ...record.case_refs.map((item) =>
     facts([["案例", `${item.bank_id} / ${item.document_id}`], ["审计修订", `${item.audit_id} · ${item.audit_revision}`],
       ["实际作用", item.applied_effect], ["出处", references(item.evidence_refs)]]))));
   if (record.retest_links?.length) outputs.push(section("关联复验", ...record.retest_links.map((item) =>
-    facts([["原审计", button(item.audit_id, () => navigateAudit(item.audit_id))],
+    facts([["原审计", button(item.audit_id, () => navigateAudit(item.audit_id, "", project))],
       ["命中条件", item.triggered ? "已命中" : "未命中"], ["出处", references(item.evidence_refs)]]))));
   $("detail").replaceChildren(...outputs);
 }
 
 function lines(value) { return value.split("\n").map((line) => line.trim()).filter(Boolean); }
 
-function openEditor(titleText, submitText, fields, path, makeBody, afterSave, operationKey = null) {
-  state.editor = {path, makeBody, afterSave, operationKey};
+function openEditor(titleText, submitText, fields, path, makeBody, afterSave, operationKey = null, related = null) {
+  state.editor = {path, makeBody, afterSave, operationKey, related, trigger: document.activeElement};
   $("editor-title").textContent = titleText;
   $("save-editor").textContent = submitText;
   $("editor-fields").replaceChildren(...fields.map(field));
   notice($("editor-status"), "");
-  $("editor").showModal();
+  if (!related) {
+    $("editor").showModal();
+    return;
+  }
+  $("related-audit-content").hidden = true;
+  $("related-audit-select").disabled = true;
+  for (const {control} of related.context.audits.values()) control.disabled = true;
+  $("related-audit-editor").append($("editor-form"));
+  $("related-audit-editor").hidden = false;
+  ($("editor-fields").querySelector("textarea, input, select") || $("save-editor")).focus();
+}
+
+function closeEditor(restoreFocus = true) {
+  const editor = state.editor;
+  state.editor = null;
+  if (!editor?.related) {
+    if ($("editor").open) $("editor").close();
+    return;
+  }
+  $("editor").append($("editor-form"));
+  $("related-audit-editor").hidden = true;
+  $("related-audit-content").hidden = false;
+  $("related-audit-select").disabled = false;
+  for (const {control} of editor.related.context.audits.values()) control.disabled = false;
+  if (restoreFocus && editor.trigger?.isConnected) editor.trigger.focus({preventScroll: true});
 }
 
 async function submitEditor(event) {
@@ -825,6 +1169,7 @@ async function submitEditor(event) {
   if (!editor || $("save-editor").disabled) return;
   $("save-editor").disabled = true;
   $("close-editor").disabled = true;
+  if (editor.related) $("close-related-audit").disabled = true;
   notice($("editor-status"), "正在保存…");
   try {
     const body = editor.makeBody(filtersFrom("editor-form"));
@@ -834,14 +1179,22 @@ async function submitEditor(event) {
     const digest = await crypto.subtle.digest("SHA-256", signature);
     const operation_id = "web-" + [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
     const result = await api(editor.path, {method: "POST", body: {...body, operation_id}});
-    $("editor").close();
-    notice($("global-status"), "已保存。", "success");
+    if (editor.related) {
+      const expected = editor.related.audit;
+      if (result.audit_id !== expected.audit_id || result.project_id !== expected.project_id ||
+          result.registration_id !== expected.registration_id || result.seen_revision !== expected.seen_revision) {
+        throw new Error("保存回执与所选审计不一致。请保留草稿并重试原操作。");
+      }
+    }
+    closeEditor(false);
+    if (!editor.related) notice($("global-status"), "已保存。", "success");
     await editor.afterSave(result);
   } catch (error) {
     showError(error, $("editor-status"));
   } finally {
     $("save-editor").disabled = false;
     $("close-editor").disabled = false;
+    $("close-related-audit").disabled = false;
   }
 }
 
@@ -852,26 +1205,33 @@ function dispositionDetails(disposition) {
 
 const evidenceField = {name: "evidence_refs", label: "出处（每行一条）", type: "textarea"};
 
-function auditAction(record, action, heading, submit, fields, makeData) {
-  openEditor(heading, submit, fields, projectPath(`audits/${encodeURIComponent(record.audit_id)}`), (values) => ({
+function auditAction(record, action, heading, submit, fields, makeData, related = null) {
+  openEditor(heading, submit, fields, projectPath(`audits/${encodeURIComponent(record.audit_id)}`, record.project_id), (values) => ({
     expected_revision: record.revision, action, data: makeData(values),
-  }), (saved) => {
+  }), async (saved) => {
+    if (related) {
+      await refreshRelatedAfterSave(related, saved);
+      return;
+    }
     loadRows();
     state.selected = saved.audit_id;
+    state.selectedProject = saved.project_id;
     renderAudit(saved);
-  });
+  }, null, related);
 }
 
-function priorityAction(record, priority) {
+function priorityAction(record, priority, related) {
   const controls = element("div", null, "actions");
-  if (!canReview() || priority.resolution || record.status !== "priority") return controls;
+  if (!canReview(record.project_id) || priority.resolution || record.status !== "priority") return controls;
+  const act = (action, heading, submit, fields, makeData) =>
+    auditAction(record, action, heading, submit, fields, makeData, related);
   const {proposal, opinions} = priority;
   if (typeof proposal.scope !== "string" || !proposal.scope.trim()) {
     controls.append(element("p", "处置范围待核实。"));
     return controls;
   }
   if (!priority.claimed_by) {
-    controls.append(button("接手重点待办", () => auditAction(record, "priority_claim", "接手重点待办",
+    controls.append(button("接手重点待办", () => act("priority_claim", "接手重点待办",
       "确认接手", [], () => ({})), true));
     return controls;
   }
@@ -883,7 +1243,7 @@ function priorityAction(record, priority) {
   if (!current) {
     for (const opinion of ["approve", "disapprove"]) {
       const heading = `${label(opinion)}终审处置`;
-      controls.append(button(heading, () => auditAction(record, "final_opinion", heading, "提交终审意见", [
+      controls.append(button(heading, () => act("final_opinion", heading, "提交终审意见", [
         {name: "scope", label: "适用范围", value: proposal.scope, readOnly: true},
         {name: "reason", label: "理由或具体争议", type: "textarea"},
         {...evidenceField, value: proposal.evidence_refs.join("\n")},
@@ -891,7 +1251,7 @@ function priorityAction(record, priority) {
         reason: values.reason, evidence_refs: lines(values.evidence_refs)})), opinion === "approve"));
     }
   } else if (current.opinion === "disapprove" && current.reply) {
-    controls.append(button("确定最终处置", () => auditAction(record, "final_resolve", "确定最终处置",
+    controls.append(button("确定最终处置", () => act("final_resolve", "确定最终处置",
       "保存最终处置", [
         {name: "mode", label: "处置方式", type: "select", value: proposal.mode,
           options: [["archive", "有据留档"], ["remediate", "整改复验"]]},
@@ -904,12 +1264,15 @@ function priorityAction(record, priority) {
   return controls;
 }
 
-function prioritySection(record) {
+function prioritySection(record, related) {
   const priority = record.priority;
   const {proposal, opinions, resolution} = priority;
   const blocks = [facts([["重点编号", priority.priority_id], ["接手人", priority.claimed_by || "待接手"],
     ["接手时间", priority.claimed_at ? displayDate(priority.claimed_at) : null]])];
-  if (proposal) blocks.push(dispositionDetails(proposal), priorityAction(record, priority));
+  if (proposal) {
+    blocks.push(dispositionDetails(proposal));
+    blocks.push(priorityAction(record, priority, related));
+  }
   for (const opinion of opinions) {
     const entry = element("div", null, "phase");
     entry.append(facts([["意见", chip(opinion.opinion)], ["意见人", opinion.author],
@@ -971,20 +1334,29 @@ function auditStatus(record) {
     ? "waiting_assignment" : record.status;
 }
 
-function renderAudit(record) {
+function renderAudit(record, panel = $("detail"), related = null) {
   const actions = element("div", null, "actions");
-  actions.append(button("查看当时登记版本", () => navigateRegistration(record.registration_id, record.seen_revision)));
+  if (!related) {
+    actions.append(button("查看当时登记版本", () =>
+      navigateRegistration(record.registration_id, record.seen_revision, record.project_id)));
+  }
   const claim = record.claim;
   const route = record.audit_route;
+  const ownOpinion = record.opinions.findLast((opinion) => opinion.author === state.callerScope);
   const sections = [
-    title(claim.statement, `${claim.step} · 审计修订 ${record.revision}`, record.audit_id),
-    facts([["审计状态", chip(auditStatus(record))], ["登记编号", record.registration_id],
+    title(claim.statement, `${related ? projectCaption(record.project_id) + " · " : ""}${claim.step} · 审计修订 ${record.revision}`, record.audit_id),
+    facts([["审计状态", auditStateChip(record)], ["登记编号", record.registration_id],
       ["所见登记版本", record.seen_revision], ["审计来源", record.source === "sample" ? "Dot 主动选案" : "人工复核"],
       ["审计接收者", record.assigned_to || "待指派"],
       ["当前指派规则", route ? `${route.caller_scope} · ${route.source === "workspace_default" ? "工作区默认" : "项目专属"}` : null],
       ["待改派", record.reassignment_required ? "接收者由复核人改派" : null],
       ["Dot 签收时间", record.claimed_at ? displayDate(record.claimed_at) : (record.assigned_to ? "待签收" : null)]]),
-    actions,
+    ...(related ? [section(`所见登记修订 ${related.registration.revision} 的复核`,
+      facts([["产物版本", related.registration.artifact_version], ["登记场景", related.registration.scene_id]]),
+      ...(canReview(record.project_id) ? [facts([["我在此审计的意见", reviewChip(ownOpinion?.opinion)],
+        ["异议", ownOpinion?.reason || "未填写"]]),
+      button("认可", () => registrationOpinion(related.registration, "approve", related), true),
+      button("不认可", () => registrationOpinion(related.registration, "disapprove", related))] : []))] : [actions]),
     section("原主张与出处", facts([["范围", claim.scope], ["出处", references(claim.evidence_refs)]])),
     roundsSection(record.submissions || []),
   ];
@@ -996,7 +1368,7 @@ function renderAudit(record) {
     if (opinion.reply) entry.append(findingDetails("Dot 对这条意见的答复", opinion.reply));
     return entry;
   })));
-  if (record.priority) sections.push(prioritySection(record));
+  if (record.priority) sections.push(prioritySection(record, related));
   if (record.evidence_request) sections.push(section("待补证", facts([
     ["缺项", record.evidence_request.missing.join("、")], ["接续人", record.evidence_request.owner],
     ["复查条件", record.evidence_request.review_condition], ["出处", references(record.evidence_request.evidence_refs)],
@@ -1007,13 +1379,13 @@ function renderAudit(record) {
       ["原卡回执", references([record.disposition.receipt?.source_ref])]])));
   const retests = record.retest || [];
   if (retests.length) sections.push(section("复验历史", ...retests.map((retest) =>
-    facts([["新登记", retest.registration_id ? button(retest.registration_id, () =>
-      navigateRegistration(retest.registration_id, retest.seen_revision)) : null],
+    facts([["新登记", retest.registration_id && !related ? button(retest.registration_id, () =>
+      navigateRegistration(retest.registration_id, retest.seen_revision, record.project_id)) : retest.registration_id],
     ["核验结果", chip(retest.outcome || retest.status || "unknown")], ["范围", retest.scope],
     ["时间", displayDate(retest.created_at)], ["出处", references([...retest.evidence_refs, retest.receipt?.source_ref])]]))));
   if (record.completion) sections.push(section("销项依据", findingDetails("已在同一审计事项销项", record.completion)));
   sections.push(timelineSection(record.events || []));
-  $("detail").replaceChildren(...sections);
+  panel.replaceChildren(...sections);
 }
 
 $("login-form").addEventListener("submit", async (event) => {
@@ -1041,15 +1413,20 @@ $("signout").addEventListener("click", async () => {
 for (const tab of document.querySelectorAll("[data-view]")) {
   tab.addEventListener("click", () => {
     state.view = tab.dataset.view;
+    state.auditProject = null;
     loadView();
   });
 }
 for (const id of ["registration-filters", "audit-filters"]) {
   $(id).addEventListener("submit", (event) => {
     event.preventDefault();
-    loadView();
+    loadView(true);
   });
 }
+$("archive-project").addEventListener("change", () => {
+  state.archiveProject = readableProjects().find(({project_id}) => project_id === $("archive-project").value) || null;
+  loadView();
+});
 $("more").addEventListener("click", () => loadRows(true));
 $("return-to-records").addEventListener("click", () => {
   const active = $("rows").querySelector('[aria-current="true"]') || $("ledger-title");
@@ -1062,21 +1439,39 @@ $("select-batch-all").addEventListener("change", (event) => {
   state.batchOperation = null;
   clearBatchFeedback();
   updateBatchControls();
+  refreshArchiveIfDue();
 });
 $("registration-filters").addEventListener("input", (event) => {
   if (!registrationFilters.includes(event.target.name)) return;
+  state.filtersDirty = true;
   resetBatch();
   if (canReview()) notice($("batch-status"), "筛选条件已修改，请先应用筛选。");
 });
 $("metric-group").addEventListener("change", renderMetrics);
 $("editor-form").addEventListener("submit", submitEditor);
+$("editor").addEventListener("close", refreshArchiveIfDue);
+$("close-related-audit").addEventListener("click", () => {
+  if (state.editor?.related) closeEditor();
+  else $("related-audit").close();
+});
+$("more-related-audits").addEventListener("click", () => loadRelatedAudits(state.relatedAudit));
+$("related-audit-select").addEventListener("change", (event) =>
+  selectRelatedAudit(state.relatedAudit, event.target.value));
+$("related-audit").addEventListener("cancel", (event) => {
+  if (!state.editor?.related) return;
+  event.preventDefault();
+  if (!$("save-editor").disabled) closeEditor();
+});
+$("related-audit").addEventListener("close", () => {
+  if ($("related-audit").open) return;
+  const context = state.relatedAudit;
+  state.relatedAudit = null;
+  if (context?.trigger?.isConnected) context.trigger.focus({preventScroll: true});
+  refreshArchiveIfDue();
+});
 $("editor").addEventListener("cancel", (event) => {
   if ($("save-editor").disabled) event.preventDefault();
 });
-$("close-editor").addEventListener("click", () => $("editor").close());
-const end = new Date();
-const start = new Date(end);
-start.setDate(start.getDate() - 29);
-$("registration-filters").elements.start.value = localDay(start);
-$("registration-filters").elements.end.value = localDay(end);
+$("close-editor").addEventListener("click", () => closeEditor());
+resetMetricDates();
 loadProjects();

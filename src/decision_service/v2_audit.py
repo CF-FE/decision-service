@@ -15,7 +15,7 @@ from .settings import Caller
 from .storage import canonical, digest
 from .v2_audit_models import ADVANCE_MODELS, ApprovalBatch, AuditAdvance, AuditOpen, Thread
 from .v2_auth import require_audit_read, require_project
-from .v2_ledger import now
+from .v2_ledger import RegistrationArchiveScope, Timestamp, now, registration_archive_cutoff
 from .v2_review_opinions import ReviewOpinion, latest_review_opinions
 
 
@@ -107,12 +107,18 @@ class V2Audit:
         def approval_preview(project_id: str, caller: Annotated[Caller, Depends(authenticate)],
                              sample_kind: Literal["natural", "exercise"] | None = None,
                              scene_query: str | None = None, feedback_missing: bool | None = None,
-                             review_status: ReviewOpinion | None = None):
+                             review_status: ReviewOpinion | None = None,
+                             archive_scope: RegistrationArchiveScope | None = None,
+                             archive_as_of: Timestamp | None = None):
             require_project(caller, project_id, "review")
             items = self.ledger.approval_targets(caller, project_id, sample_kind=sample_kind,
                                                  scene_query=scene_query, feedback_missing=feedback_missing,
-                                                 review_status=review_status)
-            return {"items": items, "snapshot": self._approval_signature(caller, project_id, items)}
+                                                 review_status=review_status, archive_scope=archive_scope,
+                                                 archive_as_of=archive_as_of)
+            result = {"items": items, "snapshot": self._approval_signature(caller, project_id, items, archive_scope)}
+            if archive_scope is not None:
+                result["archive_scope"] = archive_scope
+            return result
 
         @app.post(approvals)
         def approve_batch(project_id: str, body: ApprovalBatch, caller: Annotated[Caller, Depends(authenticate)]):
@@ -241,15 +247,19 @@ class V2Audit:
             raise APIError("not_found")
         return row
 
-    def _approval_signature(self, caller, project_id, items):
-        body = canonical(["decision-service.batch-approval.v1", caller.caller_scope, project_id, items])
+    def _approval_signature(self, caller, project_id, items, archive_scope=None):
+        fields = ["decision-service.batch-approval.v1", caller.caller_scope, project_id, items]
+        if archive_scope is not None:
+            fields.extend(["archive_scope", archive_scope])
+        body = canonical(fields)
         return hmac.new(self.approval_key, body.encode(), sha256).hexdigest()
 
     def approve_batch(self, caller, project_id, body):
         require_project(caller, project_id, "review")
         self.ledger._require_read(caller, project_id)
         batch = _parse(ApprovalBatch, body)
-        signature = self._approval_signature(caller, project_id, batch["items"])
+        archive_scope = batch.pop("archive_scope")
+        signature = self._approval_signature(caller, project_id, batch["items"], archive_scope)
         if not hmac.compare_digest(signature, batch["snapshot"]):
             raise APIError("invalid_request")
         targets = batch["items"] if batch["selected"] is None else batch["selected"]
@@ -260,10 +270,13 @@ class V2Audit:
         results = []
         actor = caller.caller_scope
         request_op = ("batch-request-" + _digest(batch["operation_id"])) if batch["operation_id"] else None
-        request_digest = _digest(["approve_batch", batch])
+        request_digest = _digest(["approve_batch", batch] if archive_scope is None else
+                                 ["approve_batch", batch, archive_scope])
         with self.store.transaction(write=True) as conn:
-            replay = (request_op is not None
-                      and self._previous(conn, project_id, actor, request_op, request_digest) is not None)
+            previous = self._previous(conn, project_id, actor, request_op, request_digest) if request_op else None
+            replay = previous is not None
+            moved = set(previous.get("scope_changed", ())) if replay else set()
+            cutoff = registration_archive_cutoff(now()) if archive_scope is not None and not replay else None
             opinions = latest_review_opinions(conn, project_id, actor, targets)
             for item in targets:
                 registration_id, revision = item["registration_id"], item["revision"]
@@ -273,6 +286,13 @@ class V2Audit:
                     continue
                 if latest["revision"] != revision:
                     results.append({**item, "status": "changed", "current_revision": latest["revision"]})
+                    continue
+                if cutoff is not None:
+                    archived = json.loads(latest["body"])["registered_at"] < cutoff
+                    if archived != (archive_scope == "archived"):
+                        moved.add(registration_id)
+                if registration_id in moved:
+                    results.append({**item, "status": "scope_changed"})
                     continue
                 opinion = opinions.get(registration_id)
                 if opinion and opinion["opinion"] == "approve":
@@ -296,7 +316,8 @@ class V2Audit:
                 results.append({**item, "status": "approved", "audit_id": audit["audit_id"],
                                 "opinion_id": audit["opinions"][-1]["opinion_id"], "review_opinion": "approve"})
             if request_op and not replay:
-                self._remember(conn, project_id, actor, request_op, request_digest, {})
+                receipt = {"scope_changed": sorted(moved)} if moved else {}
+                self._remember(conn, project_id, actor, request_op, request_digest, receipt)
         return {"items": results}
 
     def open_audit(self, caller, project_id, body):
