@@ -1,80 +1,108 @@
-# Decision Service · 快速决策公共服务
+# Decision Service · 项目决策与复核
 
-跨项目、跨 Agent 与工作流复用的快速决策服务，通过 OpenAI Decisions API 和 Hindsight 跨 bank 检索，为动态工作流选择推进/调整方案，并按任务需求与复杂度选择角色使用的模型及推理强度。
+Decision Service 为获准项目提供有限判断、登记与异步复核，帮助减少等待、重复模型回合和返工。推荐与实际采用分别记录，用量仅附实测值，缺失留空。项目负责人发布规则，执行方在原工作流行动，指定验收人沿原卡签认。
 
-> 当前阶段：云端服务与 Mac 消费者已部署（2026-11-09），真实 Luna 判断及 Herdr 独立工程闭环通过。云端 Decision Service Cloud 与本地插件均已 OAuth 连接，云端 Skill 的显式加载和只读查询已确认。Win Hindsight 已应用候选拒答补丁，继续用 Luna；原 45 秒预算下，一次真实双 bank evaluate 在 14.873 秒完成，两库均返回片段，最终判断及同记录读回通过。服务基线 54 项、后续插件专项 8 项、拒答专项 14 项通过；Herdr 359 项通过、4 项既有条件跳过。原两会话只审计复核，实现与部署由执行会话及临时子代理完成。详见 [Issue #6](https://github.com/CF-FE/decision-service/issues/6) 和[运行证据](docs/evidence-and-open-questions.md#luna-局部拒答补丁与真实验证2026-11-09)；一次工程验证不等于自然业务验收或长期效率收益。
+| 能力 | 什么时候使用 | 入口 |
+| --- | --- | --- |
+| **v1 有限判断与反馈** | 比较当前获准的几种做法或回答明确的是非题。常用预设是下一步动作 `workflow_next_action` 和 Herdr 角色的模型及推理强度 `role_model_selection`。可按需召回获准的 Hindsight 经验 | HTTP `/v1/…` 或 MCP `evaluate_decision`、`get_decision`、`record_decision_feedback`。[v1 公共合同](docs/api-contract.md) · [调用 Skill](skill/decision-service/SKILL.md) |
+| **v2 项目规则、登记与审计** | 先按已发布的项目规则核证据、筛候选，必要时再调用 v1。把当时规则、实际采用、结果和原卡证据留在项目账，支持 Web 意见、审计和后续复验 | HTTP `/v2/…`、获准的 v2 MCP 工具及 Web 工作台。[项目规则](docs/v2/project-decision-rules.md#按项目和场景加载规则) · [登记合同](docs/v2/registration-contract.md) · [审计合同](docs/v2/audit-contract.md) |
 
-项目进度、任务分配及验收结论统一查所属 Multica 项目看板和原 Issue。
+- **项目负责人**从[规则的维护与发布](docs/v2/project-decision-rules.md#规则的维护与发布)开始，确认项目、场景、维护人、生效分支和执行入口。Herdr 仍由原适配器应用下一步或模型配置，并从原检查点续办反馈。[Herdr 跨仓联调](docs/development.md#herdr-跨仓联调)
+- **审阅人**使用项目 Web 身份打开部署方提供的 `/review`。工作台有「决策登记」「审计与重点」「已归档」三个入口。当前项目登记默认看最近七天，超过七天的记录可在全局归档按有权项目找回，未办审计继续留在审计页。在当前或归档登记的详情中可原地打开关联审计，按所见登记修订和权限办理。[Web 交互说明](docs/v2/web-review-archive-ux.md)
+- **工程维护人**从[本地运行与隔离验证](docs/development.md)开始。服务路径为 `/health`、`/mcp`、`/review`、`/v1/…` 和 `/v2/…`。HTTPS 反向代理可按部署模板加统一前缀。本地 Codex 和私有云端插件沿既有 OAuth 连接安装，MCP 工具按身份发现。[本地与云端插件](docs/plugin-installation.md#v1-与-v2-工具发现) · [部署与回退清单](docs/v2/deployment-runbook.md)
 
-- [讨论与决策记录](docs/discussion-record.md)
-- [总体架构与接口草案](docs/architecture.md)
-- [MVP 公共合同 v1](docs/api-contract.md)
-- [并行实施与审计安排](docs/implementation-plan.md)
-- [本地运行与隔离验证](docs/development.md)
-- [OpenAI/Hindsight 接入配置](docs/provider-integration.md)
-- [OpenAI Decisions 返回类型与 refusal 语义](docs/provider-integration.md#openai-decisions-官方返回类型)
-- [本地与云端插件安装](docs/plugin-installation.md)
-- [Hindsight 集成与经验闭环](docs/hindsight-integration.md)
-- [Hindsight Decision Models 与 OpenAI 支持边界](docs/hindsight-decision-models.md)
-- [上游拒答复现、整批回退与本地局部方案](docs/hindsight-decision-models.md#上游复现共同路径与未知原因)
-- [决策结果回收与验证方案](docs/outcome-feedback.md)
-- [部署、安全与故障边界](docs/deployment.md)
-- [阶段路线图与验收](docs/roadmap.md)
-- [ADR-001：独立公共服务与接入层](docs/decisions/001-shared-decision-service.md)
-- [ADR-002：首版交付物与 SQLite 存储](docs/decisions/002-mvp-deliverables-and-sqlite.md)
-- v2 项目规则、登记、异步审计与试点验收。 [本地实现与验证](docs/v2/local-verification.md) · [实施方案与配套入口](docs/v2/project-decision-rules.md) · [ADR-003 草案](docs/decisions/003-project-decision-audit-loop.md)
-- [凡人六笔演练及生产回执验收](docs/v2/fanren-exercise-acceptance-20261201.md)
-- [来源、事实与待验证事项](docs/evidence-and-open-questions.md)
+## 部署架构
 
-## 定位
+```mermaid
+flowchart TB
+    Project["项目仓库"] -->|"规则"| Runner["执行端 / Herdr"]
+    Reviewer["Web 审阅人"] -->|"项目身份"| Edge["Caddy HTTPS"]
+    Runner -->|"原调用身份"| Edge
+    Dot["云端 Dot 原计划"] -->|"审计 OAuth"| Edge
 
-核心目标是提升工作流执行效率和模型 token 利用率：减少等待、重复整理上下文、无效模型回合与返工，让相同质量的任务消耗更少 token，或用相同预算取得更多有效进展。
+    subgraph Host["服务部署"]
+        Edge --> API["Decision Service<br/>HTTP · MCP · Web"]
+        API --> DB[("SQLite 账本")]
+        Directory["目录同步"] -->|"项目与任命"| API
+        Gateway["Multica MCP 网关"]
+    end
 
-记录重点为模型类型、具体型号及推理强度，推荐与实际采用分别保存。消耗计量优先级低，现成可得就附带记录，缺失留缺省、不补零、不为此扩展采集；现金费用不记录。缺少消耗数据不阻塞 MVP、结果回收或质量评价。
+    API -.-> Upstream["按需调用上游"]
+    Upstream -.->|"有限判断"| Model["OpenAI Decisions API"]
+    Upstream -.->|"私网召回"| Memory["Hindsight 受限 reader"]
+    Dot -.->|"独立授权"| Gateway
+    Gateway -.->|"查证与回程"| Native["Multica<br/>原卡与 Run"]
+```
 
-“公共”指获准项目共享，不是匿名开放。MVP 支持两类核心预设：workflow_next_action 选择下一动作或具体调整方案，role_model_selection 按能力需求与复杂度选择模型/强度组合；通用 evaluate 同时支持项目路由、分类等有限答案问题。已有结构化状态和程序规则直接复用，不为每个节点或无变化轮询增加模型调用。
+目录同步以只读身份核对 Multica 项目与任命。服务端逐项目核验 `read`、`register`、`review`、`audit` 等权限。v1 的决定和反馈归原调用作用域，v2 只关联获准披露的摘要和回执。调用方经服务访问 SQLite，业务原件留在原工作流。Hindsight reader 使用独立凭据，按获准 bank 召回或精确读回。案例写入由有权的项目知识维护流程办理。[身份与部署边界](docs/v2/deployment-runbook.md#宿主路由和凭据边界) · [Hindsight 私网 reader](docs/v2/hindsight-private-reader.md) · [上游服务接入](docs/provider-integration.md)
 
-先跑通再完善，不等待收益证明、完整标签集、基线对照或 recall 消融。受信调用方可直接提供问题、候选与上下文，常用问题存成预设，不逐场景审批。跨 bank 检索直接入首版：静态配置可读范围，按问题取相关项目经验，无需先复制到共享库或逐次批准；输入充分时也可跳过检索。
+## 一笔项目决策怎样走完
 
-三个消费方：
+```mermaid
+flowchart TD
+    Start["原任务：项目、场景、工作单元"] --> Binding{"有生效的 v2 绑定？"}
+    Binding -->|"无"| Legacy["route=legacy：沿原工作流"]
+    Binding -->|"有"| Freeze["加载规则，核对现场<br/>本地冻结登记并排队同步"]
+    Freeze --> Choose{"证据与合法候选"}
+    Choose -->|"缺证"| Hold["登记缺项，补证后关联原登记"]
+    Choose -->|"无合法候选"| Block["登记阻止，交负责人重拟"]
+    Choose -->|"规则确定"| Apply["原工作流执行与签认"]
+    Choose -->|"需有限比较"| Suggest["固定 request_id 调用 v1<br/>按需召回获准经验"]
+    Suggest -->|"修订关联服务建议"| Apply
+    Apply --> Result["回传实际采用和同版结果"]
+    Freeze -.->|"同步后可复核"| Review["Web 意见或 Dot 选案"]
+    Result -.->|"到期欠项"| Follow["Dot 凭权限追查原卡与具名回件"]
+    Review -.->|"按审计需要"| Follow
+    Follow -.->|"整改生效且新任务适用"| Retest["自然复验，关联原审计"]
+```
 
-1. Router/协调器：选择可见目标项目和推进方案，沿既有路径派发。
-2. 项目负责人及角色创建者：按任务能力需求、复杂度与预算选择模型和推理强度，交 Herdr 原入口创建或接续。
-3. 项目工作流：提供当前状态及具体动作/计划候选，消费选择结果，在原授权内自动推进；复杂计划仍由原规划者产生。
+例如，某项目要求封面以内审指定尺寸核对关键内容。缺同版实测时先登记补证。有实测且未达标时按项目规则排除采用。若退修是唯一合法动作，直接记录规则结论。若所有候选均被排除，登记阻止并交负责人重拟。适用尺寸和达标条件由项目规则确定。
 
-## 对外交付物
+需比较时，本地先冻结登记和 `request_id`，可预同步登记，取得建议后按修订关联。原工作流按已生效的规则和授权继续，待传项留在本地检查点。虚线表示按授权和现场条件触发的复核、跟进和复验。反馈回包未知时先读回原事件，再按需沿原号补传。[结果回收与恢复](docs/outcome-feedback.md) · [含正式送审、重点处置与复验的详细流程图](docs/v2/project-decision-rules.md)
 
-| 产物 | 职责与首版安排 |
-| --- | --- |
-| 核心 Decision Service | 一个服务进程，提供判断、跨 bank 检索、模型配置选择与反馈记录 |
-| HTTP API | 首版程序入口，供工作流调用决策、查询记录和回传结果 |
-| MCP | 已实现 Streamable HTTP，与 HTTP 共用核心、身份作用域及记录 |
-| Skill | 首版轻量使用规范：调用时机、事实与候选准备、应用、回退和反馈 |
-| 插件 | 本地 Codex 包及云端原生私有 App 的 Skill 更新包；两端分别安装和授权 |
-| Herdr／项目工作流适配器 | 首版配套交付，在关联仓库维护候选、原动作/配置应用及反馈补传 |
+## 最小本地验证
 
-HTTP 与 MCP 已实现 evaluate_decision、get_decision 和 record_decision_feedback 三项核心能力，路由与字段归[v1 合同](docs/api-contract.md)。[Skill](skill/decision-service/SKILL.md) 说明怎样使用这些能力，不另实现决策逻辑；安装及原生授权见[插件说明](docs/plugin-installation.md)。详见[交付边界](docs/architecture.md#对外交付物)。
+准备 Python 3.11+、`uv` 和 `curl`，在仓库根目录执行。示例使用临时 SQLite、仅回环监听和虚拟凭据。单一候选可直接确定，跳过召回，无需上游 API 密钥。
 
-## 内部存储
+```sh
+uv sync --locked --no-cache --python 3.11
+decision_dev_dir="$(mktemp -d)"
+cat > "$decision_dev_dir/config.json" <<EOF_CONFIG
+{
+  "db_path": "$decision_dev_dir/decision.sqlite3",
+  "callers": {
+    "local-test-only": {"caller_scope": "local-test", "project_ids": ["demo"], "bank_ids": []}
+  },
+  "service_bank_ids": [],
+  "default_banks": {}
+}
+EOF_CONFIG
+DECISION_SERVICE_CONFIG="$decision_dev_dir/config.json" \
+DECISION_SERVICE_OPENAI_API_KEY= DECISION_SERVICE_HINDSIGHT_API_KEY= \
+.venv/bin/python -m uvicorn decision_service.app:create_app \
+  --factory --host 127.0.0.1 --port 8765 --workers 1 --no-access-log
+```
 
-首版已确定使用 **SQLite**，数据库位于服务主机的持久数据目录，调用方通过 HTTP/MCP 访问服务。保存决策与输入快照、反馈事件及修订、决策与原工作单元的关联和回收缺口；记录服务判断模型，以及推荐/实际执行模型的类型、型号和强度。消耗仅附带现成值，现金费用不存。
+在另一个终端检查健康、提交一次判断并按原请求读回。
 
-Hindsight 继续负责经验检索；原工作流保留业务状态、产物/验收权威与待回传事件。服务 SQLite 保存已收到的反馈，不替代来源端恢复补传。详细设计归[内部存储与数据归属](docs/architecture.md#内部存储与数据归属)。
+```sh
+curl -fsS http://127.0.0.1:8765/health
+curl -fsS http://127.0.0.1:8765/v1/decisions/evaluate \
+  -H 'Authorization: Bearer local-test-only' -H 'Content-Type: application/json' \
+  -d '{"schema_version":1,"request_id":"demo-1","project_id":"demo","kind":"choice","question":"继续到下一步？","context":{},"recall":"skip","choices":[{"candidate_id":"continue","description":"继续","parameters":{"step":"next"}}]}'
+curl -fsS 'http://127.0.0.1:8765/v1/decisions?request_id=demo-1' \
+  -H 'Authorization: Bearer local-test-only'
+```
 
-服务已部署到现有 VPS，使用独立进程、凭据和持久数据目录。Mac 保留 Herdr 协调与执行接续，Windows 保留制作与 Hindsight 后端。适配器可直接回传反馈。凡人 bank 已启用 Hindsight webhook，并用一条经受控命令发布的真实历史结果验证了回调、按文档 ID 补偿及重启后的读回。[生产回收证据](docs/evidence-and-open-questions.md#凡人单-bank-生产回收2026-11-09)
+两次响应应显示同一个 `decision_id`，所选候选为 `continue`。在启动终端按 Ctrl+C 停止服务，按需清理临时目录。其余接口、隔离测试及浏览器联验见 [本地开发](docs/development.md) · [v2 验证](docs/v2/local-verification.md#浏览器联验)。
 
-## 不承担的职责
+## 部署与验收
 
-- 不创建第二套 Herdr、Task Mailbox、审批平台或实时业务状态库。
-- 不发明或扩大用户授权，不把高置信度当批准。
-- 不直接执行 shell、派发业务任务、改变工作流状态或最终验收。
-- 不把模型建议直接写成 Hindsight 已证实经验。
-- 不把 Hindsight 检索分数当模型置信度，也不把历史记忆当当前事实。
+- v1 判断与反馈、v2 登记和 Web 复核均有部署及验证记录。隔离环境回归、生产只读、原计划执行和原卡业务验收各自留证。受管写入按授权范围和窗口开放，签收以原计划回执与原意见事件核对。[部署与回退清单](docs/v2/deployment-runbook.md) · [Dot 巡查与接续](docs/v2/dot-worker.md) · [受管签收验收](docs/v2/dot-mcp-poll-feasibility.md#里程碑与反证)
+- 业务派发、撤回、状态迁移和验收沿原工作流授权。进展和结果以 Multica 原 Issue 及具名原件为准。[迁移、统计与回退](docs/v2/migration-and-cutover.md)
 
-## 后续顺序
+## 历史与其他文档
 
-M1 工程闭环已完成。凡人单 bank 生产回调已验证历史结果回收，新的凡人工作流在真实核验任务中采用了运营决定和模型配置。原结果与负责人质量修订均通过 Hindsight 回调回收。负责人已核收本轮有限接入及新 e14 绑定。真实反馈的持续迭代沿 #4 跟踪。[当前优先级](docs/roadmap.md#当前优先级与-issue-状态)
-
-原适配器自动回传 application（实际采用）和 result（工作单元结果），按 decision_id 与原执行引用精确关联；人工纠正可补充。原检查点保存待传事件，恢复补传不重跑业务；质量可后补修订，用量按原事件去重，缺反馈单列。Hindsight 用于召回经验，不承担找全结果。详见[结果回收与效果验证](docs/outcome-feedback.md)。
-
-基本联调确认链路、实际应用、两类反馈与恢复可用；质量复用原检查/验收，效果对照在使用后完善，不设前置收益证明、统一影子期或逐项批准。详见[路线图](docs/roadmap.md)、[架构](docs/architecture.md)与[本轮分工](docs/implementation-plan.md)。实现、隔离联调、实际运行及业务验收分别记录，不因派工或代码完成声称生产已接通。
+- v1 的协议、Herdr 和结果回收。[v1 架构](docs/architecture.md) · [结果及反馈语义](docs/outcome-feedback.md) · [实现分工与阶段路线](docs/implementation-plan.md) · [路线图](docs/roadmap.md)
+- 生产取证和试点。[历史运行证据与待验证事项](docs/evidence-and-open-questions.md) · [Hindsight 集成](docs/hindsight-integration.md) · [上游拒答与能力边界](docs/hindsight-decision-models.md)
+- 决策过程。[讨论记录](docs/discussion-record.md) · [ADR-001 共享服务](docs/decisions/001-shared-decision-service.md) · [ADR-002 首版与 SQLite](docs/decisions/002-mvp-deliverables-and-sqlite.md) · [ADR-003 v2 审计草案](docs/decisions/003-project-decision-audit-loop.md) · [ADR-004 受管轮询草案](docs/decisions/004-managed-dot-poll-mcp.md)
