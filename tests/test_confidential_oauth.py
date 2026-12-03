@@ -14,7 +14,7 @@ from fastmcp.server.auth.providers.github import GitHubTokenVerifier
 from decision_service.app import create_app
 from decision_service.settings import Settings
 from test_mcp import call, rpc
-from test_v2_approvals import BASE, OTHER, PROJECT, approval_settings, native_directory
+from test_v2_approvals import BASE, OPEN, OTHER, PROJECT, REPLY, WORKSPACE, WRITER, approval_settings, native_directory
 
 PUBLIC = "https://gateway.test/decision-service"
 CALLBACK = "https://chatgpt.com/connector_platform_oauth_redirect"
@@ -23,6 +23,9 @@ CLIENT_ID = "decision-private-" + "g" * 48
 CLIENT_SECRET = "z" * 64
 VERIFIER = "p" * 64
 CHALLENGE = base64.urlsafe_b64encode(sha256(VERIFIER.encode()).digest()).decode().rstrip("=")
+NATIVE_MEMBER = "00000000-0000-4000-8000-000000000021"
+OTHER_MEMBER = "00000000-0000-4000-8000-000000000022"
+MISSING_MEMBER = "00000000-0000-4000-8000-000000000023"
 
 
 def setup_oauth(tmp, native):
@@ -102,7 +105,12 @@ def test_confidential_oauth_token_is_bound_to_client_and_github_login(tmp_path, 
     monkeypatch.setattr(AsyncOAuth2Client, "refresh_token", refresh_token)
     monkeypatch.setattr(GitHubTokenVerifier, "verify_token", verify_token)
 
-    with native_directory() as native:
+    members = [
+        {"user_id": NATIVE_MEMBER, "workspace_id": WORKSPACE, "name": "fixture-member",
+         "role": "owner", "email": "hidden@example.test"},
+        {"user_id": OTHER_MEMBER, "workspace_id": WORKSPACE, "name": "fixture-member", "role": "member"},
+    ]
+    with native_directory(members=members) as native:
         data = setup_oauth(tmp_path, native)
         with open_client(data) as client:
             discovery = client.get("/.well-known/oauth-authorization-server/decision-service").json()
@@ -167,6 +175,52 @@ def test_confidential_oauth_token_is_bound_to_client_and_github_login(tmp_path, 
         with open_client(data) as client:
             assert call(client, "get_approval_connection", {}, auth=credentials(refresh))[0] == identity
             assert rpc(client, "tools/list", auth=credentials(public)).is_success
+        data["github_oauth"]["confidential_clients"][CLIENT_ID]["permissions"] = ["approval_read", "approval_attest"]
+        data["approval_projects"][PROJECT]["approver_ids"] = [NATIVE_MEMBER, MISSING_MEMBER]
+        data["approval_projects"][OTHER]["approver_ids"] = [OTHER_MEMBER]
+        with open_client(data) as client:
+            connection, failed = call(client, "get_approval_connection", {}, auth=credentials(refresh))
+            assert not failed and connection["approver_directory"] == {
+                "workspace_id": WORKSPACE, "source": "multica_workspace_members", "status": "complete",
+                "members": [{"approver_id": NATIVE_MEMBER, "display_name": "fixture-member", "workspace_role": "owner"}],
+            }
+            schema = next(tool for tool in rpc(client, "tools/list", auth=credentials(refresh)).json()["result"]["tools"]
+                          if tool["name"] == "record_approval_reply")
+            assert "approver_id" in schema["inputSchema"]["required"]
+            assert "Independently verify the responder" in schema["description"]
+            shared, failed = call(client, "get_approval_connection", {}, auth=credentials(public))
+            assert failed and shared["error"]["code"] == "forbidden_scope"
+            assert client.post(BASE, headers=WRITER, json=OPEN).is_success
+            reply_path = BASE + "/isolated-1/reply"
+            members[0]["workspace_id"] = OTHER
+            suspect, failed = call(client, "get_approval_connection", {}, auth=credentials(refresh))
+            assert not failed and suspect["approver_directory"]["status"] == "unavailable"
+            assert suspect["approver_directory"]["members"] == []
+            bad_directory_reply = client.post(reply_path, headers=credentials(refresh),
+                                              json={**REPLY, "approver_id": NATIVE_MEMBER})
+            assert bad_directory_reply.status_code == 503
+            members[0]["workspace_id"] = WORKSPACE
+            reply_args = {"project_id": PROJECT, "request_id": "isolated-1", **REPLY}
+            del reply_args["approver_id"]
+            error, failed = call(client, "record_approval_reply", reply_args, auth=credentials(refresh))
+            assert failed and error["error"]["fields"] == ["approver_id"]
+            for member in (OTHER_MEMBER, MISSING_MEMBER, "fixture-member"):
+                rejected = client.post(reply_path, headers=credentials(refresh), json={**REPLY, "approver_id": member})
+                assert rejected.status_code == 403 and rejected.json()["error"]["field"] == "approver_id"
+            cross_project, failed = call(client, "record_approval_reply", {
+                **reply_args, "project_id": OTHER, "approver_id": OTHER_MEMBER,
+            }, auth=credentials(refresh))
+            assert failed and cross_project["error"]["code"] == "forbidden_scope"
+            reply = {**REPLY, "approver_id": NATIVE_MEMBER}
+            accepted = client.post(reply_path, headers=credentials(refresh), json=reply).raise_for_status().json()
+            assert accepted["status"] == "approved" and accepted["approver_id"] == NATIVE_MEMBER
+            members.pop(0)
+            assert client.post(reply_path, headers=credentials(refresh), json=reply).json() == accepted
+        data["approval_projects"][PROJECT]["approver_ids"] = []
+        with open_client(data) as client:
+            unbound, failed = call(client, "get_approval_connection", {}, auth=credentials(refresh))
+            assert not failed and unbound == identity
+            assert client.post(reply_path, headers=credentials(refresh), json=reply).status_code == 403
         data["github_oauth"]["confidential_clients"][CLIENT_ID]["enabled"] = False
         with open_client(data) as client:
             assert client.get("/.well-known/oauth-authorization-server/decision-service").json()[

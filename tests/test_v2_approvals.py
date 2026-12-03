@@ -43,7 +43,7 @@ NEXT_AUTH = {"Authorization": f"Bearer {NEXT_TOKEN}"}
 
 
 @contextmanager
-def native_directory():
+def native_directory(members=None):
     issues = {
         ISSUE_ID: {"id": ISSUE_ID, "workspace_id": WORKSPACE, "project_id": PROJECT, "identifier": "FIX-1"},
         OTHER_ISSUE_ID: {"id": OTHER_ISSUE_ID, "workspace_id": WORKSPACE, "project_id": OTHER, "identifier": "FIX-2"},
@@ -59,6 +59,8 @@ def native_directory():
             if (self.headers.get("Authorization") != "Bearer native-fixture"
                     or self.headers.get("X-Workspace-ID") != WORKSPACE):
                 status = 401
+            elif target.path == f"/api/workspaces/{WORKSPACE}/members" and members is not None:
+                status, body = 200, members
             elif pieces == ["search"]:
                 status, body = 200, {"issues": [row for row in issues.values()
                                                if [row["identifier"]] == query.get("q")

@@ -55,6 +55,10 @@ Decision Service 将已冻结的请示和获授权核证者转达的私聊答复
 
 目标私聊调用只读工具 `get_approval_connection`，读回独立 `caller_scope`、`connection_type=confidential_oauth`、项目 UUID 和当前审批权限。这一步不需要任何请示。仅在目标会话验明独立连接后，给该客户端增加审批核证权限并确认项目批准人范围。
 
+启用项目核证后，同一个工具还返回 `approver_directory`。条目来自受信 Multica 实例的工作区成员目录，并按当前项目的 `approver_ids` 过滤。每条含原生 `approver_id`，目录提供时还显示成员名和工作区角色。目录引用可在同一实例和工作区复用。每个项目的批准人与见证授权分别配置。
+
+G8 收到答复后，从原私聊核实实际发送者，再用目录中的对应原生成员 ID 显式填写 `record_approval_reply.approver_id`，同时沿用原答复引用 `reply_ref`。显示名只辅助辨认；核证须有可核验的答复人身份。服务在首次记录专属连接的答复前再次核对该成员仍列在工作区目录。目录暂时无法核对时，项目身份回执仍可查，`approver_directory.status` 显示 `unavailable`。恢复后沿原号及原答复对账。
+
 撤回时禁用专属客户端并重启。轮换用新 Client ID 和新凭据，使旧版专属 access 和 refresh 令牌随旧客户端停用，原公共 OAuth 连接继续使用原令牌。回退旧二进制时先恢复先前配置和凭据挂载。旧版使用原公共签名密钥，拒绝新签名域的专属令牌。
 
 ```json

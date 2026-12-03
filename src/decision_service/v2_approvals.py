@@ -1,5 +1,6 @@
 """Persist project-scoped approval requests and attested private replies."""
 
+from contextlib import contextmanager
 import json
 import re
 from datetime import datetime, timezone
@@ -77,34 +78,30 @@ def invalid_fields(errors):
     return {"fields": fields}
 
 
-def _native_get(client, path, **params):
+def _native_get(client, path, *, field="issue_ref", **params):
     try:
         with client.stream("GET", path, params=params) as response:
             if response.status_code in (403, 404):
-                raise APIError("forbidden_scope", field="issue_ref")
+                raise APIError("forbidden_scope", field=field)
             response.raise_for_status()
             data = bytearray()
             for chunk in response.iter_bytes():
                 data.extend(chunk)
                 if len(data) > 2 * 1024 * 1024:
-                    raise APIError("unavailable", field="issue_ref")
+                    raise APIError("unavailable", field=field)
             return json.loads(data), "X-Comments-Truncated" in response.headers
     except (httpx.HTTPError, ValueError, RecursionError):
-        raise APIError("unavailable", field="issue_ref") from None
+        raise APIError("unavailable", field=field) from None
 
 
-def _verify_issue(policy, project_id, issue_ref, timeout, *, expected_issue_id=None):
-    prefix = f"{str(policy.web_origin).rstrip('/')}/{policy.workspace_slug}/issues/"
-    match = ISSUE_LINK.fullmatch(issue_ref.removeprefix(prefix)) if issue_ref.startswith(prefix) else None
-    if match is None:
-        raise APIError("forbidden_scope", field="issue_ref")
-    issue, comment = match.group("issue", "comment")
+@contextmanager
+def _native_client(policy, timeout, *, field):
     try:
         token = policy.token_file.read_text(encoding="utf-8").strip()
         if not re.fullmatch(r"[!-~]+", token):
             raise ValueError("invalid native credential")
     except (OSError, ValueError):
-        raise APIError("unavailable", field="issue_ref") from None
+        raise APIError("unavailable", field=field) from None
 
     private_http = policy.private_http
     transport = httpx.HTTPTransport(local_address=str(private_http.source_ip),
@@ -113,9 +110,41 @@ def _verify_issue(policy, project_id, issue_ref, timeout, *, expected_issue_id=N
                       timeout=timeout, headers={"Authorization": f"Bearer {token}",
                                                 "X-Workspace-ID": policy.workspace_id}) as client:
         if private_http is not None:
-            identity, _ = _native_get(client, "/api/me")
+            identity, _ = _native_get(client, "/api/me", field=field)
             if not isinstance(identity, dict) or identity.get("id") != private_http.expected_user_id:
-                raise APIError("unavailable", field="issue_ref")
+                raise APIError("unavailable", field=field)
+        yield client
+
+
+def _workspace_approval_members(client, policy):
+    result, _ = _native_get(client, f"/api/workspaces/{policy.workspace_id}/members", field="approver_id")
+    rows = result.get("members") if isinstance(result, dict) else result
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise APIError("unavailable", field="approver_id")
+    authorized = set(policy.approver_ids)
+    members = {}
+    for row in rows:
+        member_id = row.get("user_id")
+        if not isinstance(member_id, str) or member_id not in authorized or not re.fullmatch(UUID_PATTERN, member_id):
+            continue
+        if row.get("workspace_id") != policy.workspace_id or member_id in members:
+            raise APIError("unavailable", field="approver_id")
+        member = {"approver_id": member_id}
+        for native_field, output_field in (("name", "display_name"), ("role", "workspace_role")):
+            label = row.get(native_field)
+            if isinstance(label, str) and label.isprintable() and 0 < len(label.strip()) <= 200:
+                member[output_field] = label.strip()
+        members[member_id] = member
+    return members
+
+
+def _verify_issue(policy, project_id, issue_ref, timeout, *, expected_issue_id=None, expected_approver_id=None):
+    prefix = f"{str(policy.web_origin).rstrip('/')}/{policy.workspace_slug}/issues/"
+    match = ISSUE_LINK.fullmatch(issue_ref.removeprefix(prefix)) if issue_ref.startswith(prefix) else None
+    if match is None:
+        raise APIError("forbidden_scope", field="issue_ref")
+    issue, comment = match.group("issue", "comment")
+    with _native_client(policy, timeout, field="issue_ref") as client:
         issue_id = expected_issue_id
         if issue_id is None and re.fullmatch(UUID_PATTERN, issue):
             issue_id = issue
@@ -144,6 +173,8 @@ def _verify_issue(policy, project_id, issue_ref, timeout, *, expected_issue_id=N
                 raise APIError("unavailable", field="issue_ref")
             if len(matches) != 1 or matches[0].get("deleted_at") is not None:
                 raise APIError("forbidden_scope", field="issue_ref")
+        if expected_approver_id is not None and expected_approver_id not in _workspace_approval_members(client, policy):
+            raise APIError("forbidden_scope", field="approver_id")
         return issue_id
 
 
@@ -180,6 +211,24 @@ class Approvals:
 
     def available_permissions(self, caller):
         return self._permissions(caller, self.policies.keys() | caller.v2_grants.keys())
+
+    def approval_connection(self, caller):
+        if caller._oauth_client_id is None:
+            raise APIError("forbidden_scope")
+        project_id = caller.project_ids[0]
+        permissions = self._permissions(caller, {project_id})
+        result = {"caller_scope": caller.caller_scope, "connection_type": "confidential_oauth",
+                  "project_id": project_id, "permissions": sorted(permissions)}
+        if "approval_attest" in permissions:
+            policy = self.policies[project_id]
+            directory = {"workspace_id": policy.workspace_id, "source": "multica_workspace_members"}
+            try:
+                with _native_client(policy, self.timeout, field="approver_id") as client:
+                    directory.update(status="complete", members=list(_workspace_approval_members(client, policy).values()))
+            except APIError:
+                directory.update(status="unavailable", members=[])
+            result["approver_directory"] = directory
+        return result
 
     def _permissions(self, caller, project_ids):
         configured_projects = self.policies.keys() & project_ids
@@ -269,7 +318,10 @@ class Approvals:
             row = original(conn)
             if row["decision"] is not None:
                 return _receipt(row)
-        _verify_issue(policy, project_id, row["issue_ref"], self.timeout, expected_issue_id=row["issue_id"])
+        _verify_issue(
+            policy, project_id, row["issue_ref"], self.timeout, expected_issue_id=row["issue_id"],
+            expected_approver_id=approver_id if caller._oauth_client_id is not None else None,
+        )
         with self.store.transaction(write=True) as conn:
             row = original(conn)
             if row["decision"] is None:

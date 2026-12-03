@@ -75,12 +75,16 @@ class V2Tools:
         self.settings = settings
         self.approvals = approvals
         if approvals is not None:
-            self._add("get_approval_connection", NoInput, self.approval_connection, (), {"approval_connection"},
-                      "Read this verified confidential connection's identity and project approval permissions.")
+            self._add("get_approval_connection", NoInput, approvals.approval_connection, (), {"approval_connection"},
+                      "Read this verified confidential connection's identity and project approval permissions. "
+                      "Project witnesses also receive authorized Multica member references from the native directory.")
             self._add("open_approval_request", OpenInput, approvals.open, ("project_id",), {"approval_open"},
                       "Freeze a project approval request before asking for a private reply.", write=True)
             self._add("record_approval_reply", ReplyInput, approvals.record_reply, ("project_id", "request_id"),
-                      {"approval_attest"}, "Record an authorized witness's approval or decline.", write=True)
+                      {"approval_attest"}, "Record an approval or decline from an original reply you actually observed. "
+                      "Independently verify the responder, then supply their explicit Multica member ID as approver_id "
+                      "and the original reply_ref. Confidential connections can look up project member references "
+                      "with get_approval_connection.", write=True)
             self._add("get_approval_request", LookupInput, approvals.get, ("project_id", "request_id"),
                       {"approval_read"}, "Read the current project approval receipt by its original request ID.")
         if ledger is not None:
@@ -117,13 +121,6 @@ class V2Tools:
                             annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                                         idempotentHint=False, openWorldHint=False))
                 self._tools[tool.name] = (tool, ManagedPollInput, self.managed_poll.call, (), {"managed_poll"})
-
-    def approval_connection(self, caller):
-        if caller._oauth_client_id is None:
-            raise APIError("forbidden_scope")
-        return {"caller_scope": caller.caller_scope, "connection_type": "confidential_oauth",
-                "project_id": caller.project_ids[0],
-                "permissions": sorted(self.approvals.available_permissions(caller))}
 
     def list_audit_projects(self, caller):
         dynamic = (self.settings.workspace_audit_actor(caller) or self.settings.workspace_override_actor(caller))
