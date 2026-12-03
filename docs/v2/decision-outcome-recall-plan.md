@@ -40,6 +40,7 @@
 | `GET /v2/projects/{project_id}/decision-outcomes?scene_id=…` | 必须给精确场景。按登记 ID 升序稳定分页，接受 `sample_kind`、`limit` 和 `cursor`。默认自然样本，演练须显式选择。返回有据达成、未达成，以及待验、无法判定和冲突投影。仅当前有效的确定观察有 `eligible_for_reuse:true` 和 `reference`。冲突可用 `conflicting_references` 追溯。 |
 | `POST /v2/projects/{project_id}/registrations/{registration_id}/outcome-uses` | 原执行方传下一笔 `registration_revision`、`source_registration_id`、`source_observation_revision` 与具体 `applied_effect`。同项目、同场景、同样本类型。源观察 `recorded_at` 须严格早于消费登记所引用修订的原生 `registered_at`，也须严格早于消费登记首次服务入库时刻。首次写取用时源修订仍须可用。每笔消费登记仅持久保存一条来源观察。返回 `{use, duplicate}`，回执的 `declared_by` 取认证主体。同文重放幂等，改变已存取用返回 409。 |
 | `GET …/registrations/{registration_id}/outcome-uses` | 项目 `read/audit` 或试点内符合下述受限条件的原登记主体可读既有取用回执，返回 `{use}`，尚无回执为 404。保留当时使用的来源修订、当时状态与申报影响。 |
+| `GET …/registrations/{registration_id}/result-reports` | 项目 `read/audit` 可分页读详情中的结果上报记录。返回 `{items, next_cursor}`，`limit` 为 1 至 100。只持试点 `register` 的主体继续使用原直接结果接口。 |
 
 - **校验与对账。** 原采用须有已知实际候选。采用和执行均晚于目标冻结。执行时刻与原件引用须命中原登记的 `first_effective_action`，并与当前采用、动作证据一致。执行不得早于实际采用，两者同刻只接纳共用原件。采用、执行与核验或更正时间不得在服务事务收件时刻之后。核验晚于采用及执行。核验与执行同一时刻只可用同一原生序列的严格递增序号判先后。若也与采用同一时刻，现有采用缺可证序号，首片拒绝确定观察。相同冻结内容同号重放返回原回执和 `duplicate`，同号异文、并发争用同修订为 409。输入无效为 400，越权项目为 403，同项目非所有者写入或不可用绑定为 404。回包未知先读回原引用，再按同号同文续传。
 - **状态和纠正。** 已冻结目标无观察时为 `pending`。保存 `pending` 或 `undetermined` 可省核验或佐证，仍须有采用、执行锚点和理由。`met/not_met` 均需核验原件和佐证。同一动作和标准有多次有效核验时，当前取按原生时间和可信次序可排出的最近确定核验。先失败后通过且原件可排序，当前为通过，晚到的旧失败仍留历史。仅当最新一组相反结论处于同一有效时点且无法以可信次序区分，或原生证据不足以确定其先后时投影为 `conflict`。写入顺序和观察修订号只供回读追溯。核验原时点与之后更正的时点分别留证。晚到待验或无法判定保留进度，已有有效确定证据仍可查。原实际采用改为另一候选或执行凭据合法更正时，旧观察退出当前可复用投影。缺少匹配观察时保留目标并显示待验。有权限的原修订仍能追溯。使用 `supersedes_revision` 指向原修订，确认同一采用锚点及被核登记修订，并提供独立、可核为更晚的更正原件与理由。用 `undetermined` 显式撤销被指向的核验。更正通过 `verification_basis` 和 `verification_basis_revision` 继承原核验排序位置，自己的 `verification` 保留更正事件与时刻。撤销旧核验只移除该证据，较新且仍有效的复验继续生效。撤销最新结论时回到仍有效的最近确定核验，全部无效后才显示无法判定。原件、观察历史和既有取用均可追溯。人工争议裁定另列后续。
@@ -47,6 +48,12 @@
 - **下一笔怎样使用。** 按同项目、同场景分页找有效观察，再从精确接口核证据及适用条件。检索只读。实际使用后，下一笔原执行方通过 `outcome-uses` 声明该观察具体改变了哪个候选、执行顺序或核验步骤。该回执可在登记后独立追加，保留已冻结输入。若要核某次服务调用实际接收了什么，另读该次决定的冻结上下文或原执行证据。源结论更正后，新查询使用当前投影，已保存的取用仍指向当时所见修订。已冻结 `case_refs` 沿既有案例合同，直接观察引用在首片独立留证。
 - **迟到的消费登记。** 若原核验在 09:00 已发生，下一笔于 09:10 离线登记，源观察 09:20 才入库，下一笔 09:30 才补传，服务会拒绝将该修订写成当时取用（HTTP 400，查询不到取用回执）。它可作为后来获知的证据按原业务记录追溯。
 - **范围。** 同项目查询使用服务 SQLite 的结构化读模型。Hindsight 及跨项目能力各自沿已有授权。项目维护人日后可按既有审计和 case 修订流程整理有据的经验，出版、引用和复验分别验证。
+
+### 详情的结果上报记录
+
+- 每行对应已入账的直接观察或旧登记结果。按 `first_received_at` 倒序，`occurred_at` 表示原核验时刻。旧登记同一结果事件及修订取首次承载该结果的登记入账时刻。结果冻结和单独催办均不生成行。当前有效行由直接结果投影决定，冲突行标记 `conflicting`。历史记录保留证据引用、被核登记和版本、`supersedes_revision`。显式查看早期 `registration_revision` 时，直接观察只取严格早于该登记修订首次入账的记录，显式查看最新修订时仍可见之后收到的同登记观察。
+- 服务从认证调用方持久记录 `reporter.scope`。旧历史没有可证身份时留空。受管原生适配器核实核验、原生上报、代报授权和 Dot 追收原件后，可附加 `report_attestation`。经验证的 `verifier`、`native_reporter`、`represented`、`report_reference`、`delegation_reference` 与 `dot_followup` 分别展示。用 `report_method` 区分本人原生上报、代理和未确认。只确证核验人时仍保留该身份。Dot 追收可与代理同时显示。详情接口仅返回经证实的关系和原件引用。
+- 为已有 outcome 写窗口的项目及所有者添加独立的 `decision_outcome_report_attesters` 配置项，每项含 `project_id`、`caller_scope` 与独立的 `secret`。由受管适配器保管匹配密钥。签名为 HMAC-SHA256、小写十六进制，输入为 UTF-8 的规范 JSON 数组 `["decision-service.outcome-report.v1", project_id, registration_id, caller_scope, business_payload, attestation_without_signature]`。JSON 键顺序固定为字典序，保留非 ASCII 字符，去除分隔符空格。业务载荷沿服务模型补齐默认值，时间归一为 UTC 六位小数，排除整个 `report_attestation`。证明模型补齐可空字段并排除 `signature`。配置独立于 OAuth 和原程序令牌。轮换时协调服务和适配器切换，历史原回执及同一业务载荷的幂等续传可按原号读回。关闭写窗口后，来源证明配置休眠。新增观察仍须原登记所有者在既有窗口内提交。
 
 ## 隔离已验与后续待验
 

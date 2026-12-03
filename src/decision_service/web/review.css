@@ -124,6 +124,27 @@ button { -webkit-tap-highlight-color: transparent; }
 .detail-section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 .detail-section h4 { font-size: 15px; margin-bottom: 8px; }
 .detail p, .detail dd, .timeline li { overflow-wrap: anywhere; }
+.detail-section:has(.result-report-table) { container-type: inline-size; }
+.result-report-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.result-report-table th { background: var(--wash); color: var(--secondary-ink); font-weight: 650; text-align: left; }
+.result-report-table th, .result-report-table td { padding: 8px; vertical-align: top; overflow-wrap: anywhere; }
+.result-report-evidence td { border-bottom: 1px solid var(--line); padding-top: 0; }
+.result-report-evidence details { margin-top: 0; }
+.result-report-evidence details[open] > .facts { margin-top: 8px; }
+.result-report-stack { display: grid; justify-items: start; gap: 4px; }
+.result-report-time { display: grid; font-variant-numeric: tabular-nums; }
+.result-report-stack small, .result-report-cell-label { color: var(--quiet-ink); }
+.result-report-cell-label { display: none; }
+.result-report-table + .button { margin-top: 12px; }
+@container (max-width: 470px) {
+  .result-report-table, .result-report-entry, .result-report-evidence, .result-report-evidence td { display: block; }
+  .result-report-entry { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 8px; }
+  .result-report-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .result-report-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .result-report-values td { display: block; }
+  .result-report-cell-label { display: block; font-weight: 650; }
+  .result-report-evidence td { border-bottom: 0; }
+}
 .inline-fields { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .inline-fields input { width: 104px; }
 .candidate { margin-bottom: 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; }

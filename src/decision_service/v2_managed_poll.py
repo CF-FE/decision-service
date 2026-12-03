@@ -119,12 +119,13 @@ class ManagedPoll:
             page = self.audits.list_audits(caller, project, assigned_to_me=True, pending_only=True,
                                            limit=limit, cursor=request.cursor)
         else:
-            page = self.ledger.list_registrations(caller, project, feedback_missing=True, limit=limit,
-                                                  cursor=request.cursor)
+            page = self.ledger.list_registrations(caller, project, feedback_missing=True, include_due_outcome=True,
+                                                  limit=limit, cursor=request.cursor)
             page["items"] = [
                 {"registration_id": item["registration_id"], "revision": item["revision"],
                  "scene_id": item["scene_id"], "origin": item.get("origin"),
-                 "outstanding_events": [event for event in item["outstanding_events"] if event["due"]]}
+                 "outstanding_events": [event for event in item["outstanding_events"] if event["due"]],
+                 **({"due_outcome": item["due_outcome"]} if "due_outcome" in item else {})}
                 for item in page["items"]
             ]
         return {**page, "project_id": project, "view": request.view, "coverage": coverage}

@@ -821,7 +821,7 @@ async function loadDetail(id, revision, reveal = false, project = workingProject
     const suffix = `${registrationView() ? "registrations" : "audits"}/${encodeURIComponent(id)}${revision ? `?revision=${revision}` : ""}`;
     const record = await api(projectPath(suffix, project));
     if (version !== state.detailVersion) return;
-    if (registrationView()) renderRegistration(record);
+    if (registrationView()) renderRegistration(record, revision);
     else renderAudit(record);
   } catch (error) {
     if (version !== state.detailVersion) return;
@@ -1086,7 +1086,165 @@ function eventReferences(value) {
     record.due ? " · 到期待补" : ""}`);
 }
 
-function renderRegistration(record) {
+const reportColumns = ["核验时间", "入账时间", "结论", "核验人", "上报人", "上报方式"];
+
+function reportTime(value) {
+  if (!value) return "未记录";
+  const instant = new Date(value);
+  const time = element("time", null, "result-report-time");
+  if (Number.isNaN(instant.getTime())) time.textContent = value;
+  else time.append(element("span", localDay(instant)), element("span", instant.toLocaleTimeString("zh-CN", {
+    hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  })));
+  time.dateTime = value;
+  time.title = value;
+  return time;
+}
+
+function reportActor(actor, compact = false) {
+  const identity = element("span", null, "result-report-stack");
+  const id = element("span", compact ? `…${actor.id.slice(-8)}` : actor.id, "record-code");
+  if (compact) id.title = actor.id;
+  identity.append(element("small", actor.kind === "agent" ? "智能体" : "成员"), id);
+  return identity;
+}
+
+function resultReportEntry(report, viewedRevision) {
+  const methods = {direct: "直接上报", delegated: "代报", unknown: "未记录"};
+  const outcome = element("div", null, "result-report-stack");
+  outcome.append(outcomeChip(report.status));
+  if (report.conflicting) outcome.append(element("small", "存在冲突"));
+  if (report.effective) {
+    const conclusive = report.status === "met" || report.status === "not_met";
+    outcome.append(element("small", viewedRevision == null
+      ? (conclusive ? "当前有效" : "当前状态") : (conclusive ? "该修订有效" : "该修订状态")));
+  }
+  const verificationTime = element("div", null, "result-report-stack");
+  verificationTime.append(reportTime(report.occurred_at));
+  if (report.source === "registration" && report.occurred_at) {
+    verificationTime.append(element("small", "原登记观察"));
+  }
+  const reporter = element("div", null, "result-report-stack");
+  reporter.append(report.native_reporter ? reportActor(report.native_reporter, true) : "未记录");
+  if (report.reporter?.scope) {
+    reporter.append(element("small", `入账身份 · ${report.reporter.scope}`));
+  }
+  const method = element("div", methods[report.report_method] || "未记录", "result-report-stack");
+  if (report.dot_followup) method.append(element("small", "已关联 Dot 催办"));
+  const values = [verificationTime, reportTime(report.first_received_at), outcome,
+    report.verifier ? reportActor(report.verifier, true) : "未记录", reporter, method];
+  const entry = element("tbody", null, "result-report-entry");
+  entry.setAttribute("role", "rowgroup");
+  const row = element("tr", null, "result-report-values");
+  row.setAttribute("role", "row");
+  for (const [index, value] of values.entries()) {
+    const cell = element("td");
+    cell.setAttribute("role", "cell");
+    const caption = element("span", reportColumns[index], "result-report-cell-label");
+    caption.setAttribute("aria-hidden", "true");
+    cell.append(caption, value);
+    row.append(cell);
+  }
+  const sources = [report.source_ref, report.report_reference, report.delegation_reference, report.dot_followup?.reference];
+  const otherEvidence = [...new Set((report.evidence_refs || []).filter((ref) => !sources.includes(ref)))];
+  const source = report.source === "direct" ? "独立核验" : "原登记回执";
+  const expanded = element("details");
+  const summary = element("summary", `原件与修订 · ${source} ${report.revision}`);
+  expanded.append(summary, facts([
+    ["产物版本", report.verification_artifact_version], ["上报所用登记修订", report.registration_revision],
+    ["所见登记", report.verification_registration_id],
+    ["所见登记修订", report.verification_registration_revision], ["替代修订", report.supersedes_revision],
+    ["核验人", report.verifier && reportActor(report.verifier)],
+    ["原生上报人", report.native_reporter && reportActor(report.native_reporter)],
+    ["代理委托方", report.represented && reportActor(report.represented)],
+    ["Dot 催办人", report.dot_followup?.actor && reportActor(report.dot_followup.actor)],
+    ["说明", report.reason], ["核验原件", report.source_ref && references([report.source_ref])],
+    ["上报原件", report.report_reference && references([report.report_reference])],
+    ["代报授权", report.delegation_reference && references([report.delegation_reference])],
+    ["Dot 催办原件", report.dot_followup?.reference && references([report.dot_followup.reference])],
+    ["证据引用", otherEvidence.length ? references(otherEvidence) : null],
+  ]));
+  const evidenceCell = element("td");
+  evidenceCell.colSpan = reportColumns.length;
+  evidenceCell.setAttribute("role", "cell");
+  evidenceCell.setAttribute("aria-colspan", String(reportColumns.length));
+  evidenceCell.append(expanded);
+  const evidenceRow = element("tr", null, "result-report-evidence");
+  evidenceRow.setAttribute("role", "row");
+  evidenceRow.append(evidenceCell);
+  entry.append(row, evidenceRow);
+  return entry;
+}
+
+function resultReportSection(record, viewedRevision) {
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const table = element("table", null, "result-report-table");
+  table.setAttribute("role", "table");
+  table.setAttribute("aria-labelledby", "result-report-title");
+  table.hidden = true;
+  const header = element("thead");
+  header.setAttribute("role", "rowgroup");
+  const headerRow = element("tr");
+  headerRow.setAttribute("role", "row");
+  for (const title of reportColumns) {
+    const column = element("th", title);
+    column.scope = "col";
+    column.setAttribute("role", "columnheader");
+    headerRow.append(column);
+  }
+  header.append(headerRow);
+  table.append(header);
+  let cursor = null;
+  const more = button("加载更多结果记录", () => load(cursor));
+  more.hidden = true;
+  const panel = section("结果上报记录", status, table, more);
+  const heading = panel.firstElementChild;
+  heading.id = "result-report-title";
+  heading.tabIndex = -1;
+  panel.setAttribute("aria-labelledby", heading.id);
+
+  async function load(pageCursor = null) {
+    const focusFromMore = document.activeElement === more;
+    more.disabled = true;
+    table.setAttribute("aria-busy", "true");
+    notice(status, "正在读取结果上报记录…");
+    const query = new URLSearchParams({limit: "20"});
+    if (viewedRevision != null) query.set("registration_revision", viewedRevision);
+    if (pageCursor) query.set("cursor", pageCursor);
+    const path = `registrations/${encodeURIComponent(record.registration_id)}/result-reports?${query}`;
+    try {
+      const {items, next_cursor: next} = await api(projectPath(path, record.project_id));
+      if (!panel.isConnected) return;
+      if (!Array.isArray(items) || (next !== null && (typeof next !== "string" || !next || next === pageCursor))) {
+        throw new Error(errors.invalid_response);
+      }
+      if (items.length) {
+        table.append(...items.map((item) => resultReportEntry(item, viewedRevision)));
+        table.hidden = false;
+      }
+      cursor = next;
+      more.hidden = !cursor;
+      notice(status, table.hidden && !cursor ? (record.outcome_status === "pending"
+        ? "暂无结果上报记录，等待核验结果入账。" : "暂无结果上报记录。") : "");
+      if (focusFromMore && !cursor) heading.focus({preventScroll: true});
+    } catch (error) {
+      if (!panel.isConnected) return;
+      if (error.status === 401) showLogin(error.message);
+      else {
+        more.hidden = true;
+        notice(status, `结果上报记录读取失败。${error.message}`, "error");
+        status.append(" ", button("重试读取结果上报记录", () => load(pageCursor)));
+      }
+    } finally {
+      table.setAttribute("aria-busy", "false");
+      more.disabled = false;
+    }
+  }
+  return {panel, load};
+}
+
+function renderRegistration(record, viewedRevision) {
   const {subject_ref: subject, goal, rule, node, application, result, decision, project_id: project} = record;
   const outcomeStatus = record.outcome_status ?? result?.outcome ?? "no_result";
   const outcomeSource = record.outcome_source ?? (result ? "registration" : null);
@@ -1112,6 +1270,7 @@ function renderRegistration(record) {
     if (candidate.reason) item.append(element("p", candidate.reason));
     candidates.append(item);
   }
+  const reports = resultReportSection(record, viewedRevision);
   const outputs = [
     title(record.scene_id, `${projectCaption(project)} · ${label(record.sample_kind)} · 登记修订 ${record.revision}`, record.registration_id),
     facts([["原任务", subject.task_id], ["工作单元", subject.unit_id], ["责任人", record.assignee],
@@ -1133,6 +1292,7 @@ function renderRegistration(record) {
       ...(result?.evidence_refs || [])])),
     section("反馈回执", facts([["已确认", references(eventReferences(record.accepted_feedback))],
       ["应收未确认", references(eventReferences(record.outstanding_events))]])),
+    reports.panel,
     section("登记历史", history, button("读取最新修订", () => loadDetail(record.registration_id, undefined, false, project)),
       ...(record.previous_registration_id ? [button("查看上笔关联登记",
         () => loadDetail(record.previous_registration_id, undefined, false, project))] : [])),
@@ -1144,6 +1304,7 @@ function renderRegistration(record) {
     facts([["原审计", button(item.audit_id, () => navigateAudit(item.audit_id, "", project))],
       ["命中条件", item.triggered ? "已命中" : "未命中"], ["出处", references(item.evidence_refs)]]))));
   $("detail").replaceChildren(...outputs);
+  reports.load();
 }
 
 function lines(value) { return value.split("\n").map((line) => line.trim()).filter(Boolean); }

@@ -3,7 +3,10 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime
+from hashlib import sha256
+import hmac
 import json
+import sqlite3
 from threading import Barrier
 from time import time
 
@@ -12,6 +15,9 @@ import pytest
 from decision_service import v2_decision_outcomes, v2_ledger
 from decision_service.app import create_app
 from decision_service.settings import Settings
+from decision_service.storage import canonical
+from decision_service.v2_decision_outcomes import ObserveOutcome
+from decision_service.v2_result_reports import ReportAttestation
 from decision_service.workspace_directory import appointment_path
 from test_service import evaluate, provider_choice, request, workflow
 from test_v2_ledger import PROJECT_ID, REGISTRATIONS, ROOT, auth, example
@@ -197,6 +203,116 @@ def observation(adopted, verified, *, revision=1, verdict="not_met", occurred_at
     if verified["registration_id"] != adopted["registration_id"]:
         data["version_link_evidence_refs"] = ["fixture://native-receipt/cover-r1-to-cover-r2"]
     return data
+
+
+def test_result_history_shows_actual_reporters_and_bounded_historical_views(cover_review):
+    settings, _, original, adopted, revised, clock = cover_review
+    signing_key = "dedicated-native-result-test-key-0000"
+    config = settings.model_dump()
+    config["decision_outcome_report_attesters"] = [
+        {"project_id": PROJECT_ID, "caller_scope": "cover-executor", "secret": signing_key},
+    ]
+    settings = Settings.model_validate(config)
+    adopted["result"]["outcome"] = "pending"
+    early = "2026-12-01T01:24:00Z"
+    app, resource, original, adopted, revised = provision(
+        (settings, create_app(settings), original, adopted, revised, clock), after_freeze=early,
+    )
+    clock("2026-12-01T01:26:00Z")
+    register(app, {**adopted, "revision": 3})
+    history = resource.removesuffix("/outcome") + "/result-reports"
+    [legacy] = response(app, "GET", history, READER)["items"]
+    assert legacy["status"] == "pending" and not legacy["effective"]
+    assert legacy["registration_revision"] == 2 and legacy["first_received_at"] == v2_ledger.timestamp(early)
+    assert legacy["occurred_at"] == v2_ledger.timestamp(REWORK_RECORDED)
+    assert legacy["verifier"] is None and legacy["reporter"] == {"scope": "cover-executor"}
+
+    endpoint = resource + "/observations"
+    owner = {"kind": "agent", "id": "10000000-0000-4000-8000-000000000001"}
+    reviewer = {"kind": "agent", "id": "10000000-0000-4000-8000-000000000002"}
+    delegate = {"kind": "member", "id": "10000000-0000-4000-8000-000000000003"}
+    dot = {"kind": "agent", "id": "10000000-0000-4000-8000-000000000004"}
+    proof = {"verifier": reviewer, "native_reporter": owner, "report_reference": "fixture://native-report/first"}
+
+    def sign(payload, proof, registration_id=original["registration_id"]):
+        business = ObserveOutcome.model_validate(payload).model_dump(exclude={"report_attestation"})
+        native = ReportAttestation.model_validate({**proof, "signature": "0" * 64}).model_dump(exclude={"signature"})
+        message = canonical(["decision-service.outcome-report.v1", PROJECT_ID, registration_id,
+                             "cover-executor", business, native]).encode()
+        return {**payload, "report_attestation": {**proof, "signature": hmac.new(signing_key.encode(), message,
+                                                                               sha256).hexdigest()}}
+
+    clock(AFTER_CHECKS)
+    evidence = observation(adopted, revised)
+    signed = sign(evidence, proof)
+    response(app, "POST", endpoint, status=403, json={**signed, "reason": "Tampered"})
+    response(app, "POST", endpoint, status=403, json=sign(evidence, proof, registration_id="different-registration"))
+    response(app, "POST", endpoint, OTHER_EXECUTOR, status=403, json=signed)
+    with_verdict = response(app, "POST", endpoint, json=signed)["observation"]
+    assert "report_attestation" not in with_verdict and "report_provenance" not in with_verdict
+    first_report, legacy_again = response(app, "GET", history, READER, params={"registration_revision": 3})["items"]
+    assert first_report["status"] == "not_met" and first_report["effective"] is True
+    assert first_report["report_method"] == "direct" and first_report["native_reporter"] == owner
+    assert first_report["reporter"] == {"scope": "cover-executor"} and first_report["verifier"] == reviewer
+    assert legacy_again == legacy
+    assert response(app, "GET", history, READER, params={"registration_revision": 2})["items"] == [legacy]
+
+    dot_followup = {"actor": dot, "reference": "fixture://native-followup/request"}
+    delegated = {**proof, "native_reporter": delegate, "represented": owner, "dot_followup": dot_followup,
+                 "report_reference": "fixture://native-report/delegated",
+                 "delegation_reference": "fixture://native-report/authorization"}
+    replay = response(app, "POST", endpoint, json=sign(evidence, delegated))
+    assert replay["duplicate"] and response(app, "GET", history, READER)["items"][0] == first_report
+    same_original = {**evidence, "revision": 2, "verification": {**evidence["verification"],
+                                                                "event_id": "different-forwarded-event"}}
+    response(app, "POST", endpoint, status=409, json=sign(same_original, delegated))
+    correction = observation(adopted, revised, revision=2, verdict="met", occurred_at="2026-12-01T01:40:00Z")
+    correction["supersedes_revision"] = 1
+    clock("2026-12-01T01:51:00Z")
+    missing_delegation = sign(correction, delegated)
+    missing_delegation["report_attestation"].pop("delegation_reference")
+    response(app, "POST", endpoint, status=400, json=missing_delegation)
+    response(app, "POST", endpoint, json=sign(correction, delegated))
+    page = response(app, "GET", history, READER, params={"limit": 1})
+    [accepted] = page["items"]
+    assert accepted["status"] == "met" and accepted["effective"] and accepted["supersedes_revision"] == 1
+    assert accepted["native_reporter"] == delegate and accepted["represented"] == owner
+    assert accepted["report_method"] == "delegated" and accepted["dot_followup"] == dot_followup
+    assert accepted["delegation_reference"] == delegated["delegation_reference"]
+    assert "signature" not in accepted and accepted["verification_artifact_version"] == revised["artifact_version"]
+    next_page = response(app, "GET", history, READER, params={"cursor": page["next_cursor"]})
+    assert next_page["items"] == [{**first_report, "effective": False}, legacy] and next_page["next_cursor"] is None
+    clock("2026-12-01T01:52:00Z")
+    latest = observation(adopted, revised, revision=3, occurred_at="2026-12-01T01:43:00Z")
+    response(app, "POST", endpoint, json=sign(latest, {"verifier": reviewer}))
+    [verified_only] = response(app, "GET", history, READER, params={"limit": 1})["items"]
+    assert verified_only["verifier"] == reviewer and verified_only["native_reporter"] is None
+    assert verified_only["reporter"] == {"scope": "cover-executor"} and verified_only["report_method"] == "unknown"
+    response(app, "GET", history, READER, status=400, params={"cursor": "direct:999"})
+    response(app, "GET", history, REGISTER_ONLY, status=403)
+    response(app, "GET", history, OUTSIDE_READER, status=403)
+    closed = create_app(Settings.model_validate({**config, "decision_outcome_pilot": None}))
+    assert response(closed, "GET", history, READER) == response(app, "GET", history, READER)
+    response(closed, "POST", endpoint, status=403, json=sign(latest, {"verifier": reviewer}))
+
+
+def test_old_reports_do_not_infer_a_reporter_from_a_later_replay(cover_review):
+    settings = cover_review[0]
+    app, resource, _, adopted, revised = provision(cover_review)
+    history = resource.removesuffix("/outcome") + "/result-reports"
+    assert response(app, "GET", outcome_url(revised).removesuffix("/outcome") + "/result-reports", READER)["items"] == []
+    evidence = observation(adopted, revised)
+    response(app, "POST", resource + "/observations", json=evidence)
+    with sqlite3.connect(settings.db_path) as conn:
+        conn.execute("DELETE FROM v2_registration_result_reporters")
+        conn.execute("DELETE FROM v2_decision_outcome_report_provenance")
+    app = create_app(settings)
+    historical = response(app, "GET", history, READER)["items"]
+    assert len(historical) == 2 and all(item["verifier"] is None and item["reporter"] is None for item in historical)
+    assert all(item["report_method"] == "unknown" for item in historical)
+    register(app, {**adopted, "revision": 3})
+    assert response(app, "POST", resource + "/observations", json=evidence)["duplicate"] is True
+    assert response(app, "GET", history, READER)["items"] == historical
 
 
 def test_review_outcome_filters_and_batch_use_the_current_same_registration_outcome(cover_review):

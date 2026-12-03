@@ -385,3 +385,125 @@ def test_due_evidence_scan_recovers_pages_and_reuses_one_audit_after_lost_reply(
         assert len(outbound_audits) == 1
         assert {name for name, _ in native_reads} == {"read_issue_thread"}
         assert not multica.writes
+
+
+def test_overdue_outcome_routes_original_verification_and_reuses_follow_up_after_failed_reads(tmp_path):
+    original = example()
+    origin = original["origin"]
+    project_id = origin["project_id"]
+    owner, producer, reviewer = ({"kind": "agent", "id": str(uuid4())} for _ in range(3))
+    prepare_id, execute_id, verify_id = (str(uuid4()) for _ in range(3))
+    multica = Multica({"thread": origin, "sender": owner})
+    unit_id = original["subject_ref"]["unit_id"]
+    registration_id, version = original["registration_id"], original["artifact_version"]
+    assumed_owner = "agent:" + owner["id"]
+    frozen_at, executed_at = "2026-12-02T10:00:00Z", "2026-12-02T11:00:00Z"
+
+    def reference(comment_id):
+        return f"multica:{origin['instance_id']}:{origin['issue_id']}:comment:{comment_id}"
+
+    def comment(comment_id, author, occurred_at, fields, *, revision=1, updated_at=None, **changes):
+        multica.comment(comment_id, origin["parent_comment_id"], author,
+                        "/note\n原卡回执\n\nFANREN-ADR005\n" + json.dumps({
+                            "unit_id": unit_id, "artifact_version": version, **fields,
+                        }), revision=revision)
+        multica.comments[-1].update(created_at=occurred_at, updated_at=updated_at or occurred_at, **changes)
+
+    # A complete gateway response includes original times even on unrelated replies.
+    multica.comments[0].update(created_at="2026-12-02T08:00:00Z", updated_at="2026-12-02T08:00:00Z")
+    comment(prepare_id, owner, "2026-12-02T09:00:00Z", {
+        "kind": "prepare", "producer_id": producer["id"], "reviewer_id": reviewer["id"],
+        "execution_started": False, "acceptance_node": original["node"]["node_id"],
+        "goal_scope": original["goal"]["goal_id"], "criterion": original["goal"]["criterion"],
+    })
+    comment(execute_id, producer, executed_at, {
+        "kind": "execution", "registration_id": registration_id, "registration_revision": 2,
+    })
+    action = {"occurred_at": executed_at, "evidence_refs": [reference(execute_id)]}
+    overdue = {**original, "project_id": project_id, "revision": 7, "outstanding_events": [], "due_outcome": {
+        "status": "pending", "registration_revision": 2, "artifact_version": version,
+        "assignee": assumed_owner, "frozen_assignee": assumed_owner,
+        "node_id": original["node"]["node_id"], "recheck_at": "2026-12-02T11:20:00Z", "reached_at": None,
+        "frozen_at": frozen_at, "evidence_refs": [reference(prepare_id)], "first_effective_action": action,
+    }}
+    observed = {**original, "project_id": project_id, "revision": 6, "first_effective_action": action}
+    calls = []
+    fail_page, fail_thread = True, False
+
+    async def decision(name, args):
+        calls.append((name, deepcopy(args)))
+        if name == "list_v2_audits":
+            return {"items": [], "next_cursor": None}
+        if name == "list_v2_registrations":
+            assert args["feedback_missing"] is True and args["include_due_outcome"] is True
+            if "cursor" not in args:
+                return {"items": [overdue], "next_cursor": "page-2"}
+            if fail_page:
+                raise PollError("mcp_call_unconfirmed")
+            return {"items": [], "next_cursor": None}
+        if name == "get_v2_registration":
+            assert args == {"project_id": project_id, "registration_id": registration_id, "revision": 6}
+            return observed
+        assert name == "record_v2_poll"
+        return {**args["body"], "caller_scope": "dot"}
+
+    async def native(name, arguments):
+        calls.append((name, deepcopy(arguments)))
+        assert name == "read_issue_thread"
+        if fail_thread:
+            raise PollError("incomplete_thread")
+        return await multica(name, arguments)
+
+    state = PollState(tmp_path / "poll.sqlite", "dot")
+
+    def scan(run_id):
+        return asyncio.run(scan_project(decision, native, state, project_id, run_id, 1))
+
+    interrupted = scan("interrupted")
+    assert not interrupted["poll"]["registration_list_complete"]
+    assert interrupted["due_outcomes"] == interrupted["due_feedback"] == []
+    assert all(name != "read_issue_thread" for name, _ in calls)
+    fail_page, fail_thread = False, True
+    assert scan("interrupted")["already_finished"]
+    [unavailable] = scan("native-unavailable")["due_outcomes"]
+    assert unavailable["status"] == "needs_evidence" and unavailable["evidence_problem"] == "incomplete_thread"
+    fail_thread = False
+    [waiting] = scan("no-original-verification")["due_outcomes"]
+    assert waiting["status"] == "awaiting_verification" and waiting["owner"] == "agent:" + reviewer["id"]
+    assert waiting["follow_up_id"] == unavailable["follow_up_id"]
+    assert waiting["prepare"]["comment_id"] == prepare_id
+    assert waiting["execution"]["comment_id"] == execute_id
+
+    verification = {
+        "kind": "verification", "registration_id": registration_id, "registration_revision": 6,
+        "execution_comment_id": execute_id, "outcome": "not_met",
+        "reason": "Frozen goal was not reached", "evidence_refs": ["sha256:source"],
+    }
+    comment(verify_id, producer, "2026-12-02T11:30:00Z", verification)
+    [wrong_author] = scan("wrong-author")["due_outcomes"]
+    assert wrong_author["status"] == "needs_evidence" and "owner" not in wrong_author
+    assert all(name != "get_v2_registration" for name, _ in calls)
+    multica.comments.pop()
+    comment(verify_id, reviewer, "2026-12-02T11:30:00Z", verification, revision=2,
+            updated_at="2026-12-02T11:32:00Z")
+    [edited] = scan("edited")["due_outcomes"]
+    assert edited["status"] == "needs_evidence"
+    multica.comments.pop()
+    comment(verify_id, reviewer, "2026-12-02T11:30:00Z", {**verification, "artifact_version": "wrong-version"})
+    [wrong_version] = scan("wrong-version")["due_outcomes"]
+    assert wrong_version["status"] == "needs_evidence"
+    multica.comments.pop()
+    comment(verify_id, reviewer, "2026-12-02T11:30:00Z", verification)
+    observed["first_effective_action"] = None
+    [stale_revision] = scan("wrong-execution-at-reviewed-revision")["due_outcomes"]
+    assert stale_revision["evidence_problem"] == "verification_registration_mismatch"
+    observed["first_effective_action"] = action
+    recovered = scan("original-verification")
+    [pending_upload] = recovered["due_outcomes"]
+    assert pending_upload["status"] == "awaiting_owner_reconciliation"
+    assert pending_upload["owner"] == assumed_owner and pending_upload["verification"]["comment_id"] == verify_id
+    assert pending_upload["follow_up_id"] == waiting["follow_up_id"]
+    assert recovered["due_feedback"] == [] and dot_poll.scan_confirmed(recovered)
+    assert set(name for name, _ in calls) <= {
+        "list_v2_audits", "list_v2_registrations", "get_v2_registration", "read_issue_thread", "record_v2_poll",
+    }

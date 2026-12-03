@@ -13,6 +13,7 @@ from .storage import canonical
 from .v2_auth import require_audit_read, require_project
 from .v2_ledger import RegistrationID, Timestamp, V2Ledger, now, timestamp
 from .v2_outcome_projection import TERMINAL, Outcome, observation_matches, ordered_after, project_observations
+from .v2_result_reports import ReportAttestation, report_provenance
 
 
 Text = Annotated[str, StringConstraints(min_length=1, max_length=4000, pattern=r"\S")]
@@ -61,6 +62,7 @@ class ObserveOutcome(StrictModel):
     evidence_refs: Evidence = Field(default_factory=list)
     version_link_evidence_refs: Evidence = Field(default_factory=list)
     supersedes_revision: Revision | None = None
+    report_attestation: ReportAttestation | None = None
 
     @model_validator(mode="after")
     def check_observation(self):
@@ -110,6 +112,14 @@ class DecisionOutcomes:
                     UNIQUE (project_id, verification_event_id),
                     FOREIGN KEY (project_id, registration_id)
                         REFERENCES v2_decision_outcome_targets(project_id, registration_id)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS v2_decision_outcome_report_provenance (
+                    project_id TEXT NOT NULL, registration_id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL,
+                    PRIMARY KEY (project_id, registration_id, revision),
+                    FOREIGN KEY (project_id, registration_id, revision)
+                        REFERENCES v2_decision_outcome_observations (project_id, registration_id, revision)
                 )
             """)
             conn.execute("""
@@ -170,8 +180,8 @@ class DecisionOutcomes:
                 return {"use": json.loads(use["body"])}
 
     @staticmethod
-    def _encode(model):
-        encoded = canonical(model.model_dump())
+    def _encode(data):
+        encoded = canonical(data)
         try:
             encoded.encode("utf-8")
         except UnicodeError as exc:
@@ -231,7 +241,7 @@ class DecisionOutcomes:
 
     def freeze(self, caller, project_id, registration_id, body):
         self._require_pilot(caller, project_id)
-        encoded = self._encode(body)
+        encoded = self._encode(body.model_dump())
         key = project_id, registration_id
         with self.store.transaction(write=True) as conn:
             windows = self._require_pilot(caller, project_id)
@@ -290,7 +300,8 @@ class DecisionOutcomes:
 
     def observe(self, caller, project_id, registration_id, body):
         self._require_pilot(caller, project_id)
-        encoded = self._encode(body)
+        request = body.model_dump(exclude={"report_attestation"})
+        encoded = self._encode(request)
         key = project_id, registration_id
         with self.store.transaction(write=True) as conn:
             windows = self._require_pilot(caller, project_id)
@@ -320,6 +331,7 @@ class DecisionOutcomes:
             """, key).fetchone()[0]
             if body.revision != last + 1:
                 raise APIError("revision_conflict")
+            provenance = report_provenance(self.settings, caller, *key, request, body.report_attestation)
             applied_row = self._owned_registration(conn, caller, *key, revision=body.application_registration_revision)
             applied = json.loads(applied_row["body"])
             application = applied["application"]
@@ -327,7 +339,7 @@ class DecisionOutcomes:
                 body.application_event_id, body.application_revision
             ) or application["selection"] == "unknown" or application["effective_candidate_id"] is None:
                 raise APIError("invalid_request")
-            evidence = body.model_dump()
+            evidence = {**request}
             evidence["application"] = application
             received_at = now()
             adopted_at = application["observed_at"]
@@ -361,6 +373,13 @@ class DecisionOutcomes:
                 SELECT 1 FROM v2_decision_outcome_observations WHERE project_id=? AND verification_event_id=?
             """, (project_id, verification_event)).fetchone():
                 raise APIError("revision_conflict")
+            attestation = body.report_attestation
+            if attestation is not None and attestation.verifier is not None and conn.execute("""
+                SELECT 1 FROM v2_decision_outcome_observations
+                WHERE project_id = ? AND registration_id = ?
+                  AND json_extract(body, '$.verification.evidence_ref') = ?
+            """, (*key, body.verification.evidence_ref)).fetchone():
+                raise APIError("revision_conflict")
             verification_basis = evidence["verification"]
             verification_basis_revision = body.revision if verification_basis is not None else None
             if body.supersedes_revision is not None:
@@ -381,6 +400,8 @@ class DecisionOutcomes:
                             verification_basis=verification_basis, verification_basis_revision=verification_basis_revision)
             conn.execute("INSERT INTO v2_decision_outcome_observations VALUES (?,?,?,?,?,?)",
                          (*key, body.revision, verification_event, encoded, canonical(evidence)))
+            conn.execute("INSERT INTO v2_decision_outcome_report_provenance VALUES (?,?,?,?)",
+                         (*key, body.revision, canonical(provenance)))
             state = self._project(target, current_registration, self._observations(conn, key))
             return {"observation": evidence, "duplicate": False,
                     "current": state["reference"] == self._reference(evidence)}
@@ -482,7 +503,7 @@ class DecisionOutcomes:
 
     def record_use(self, caller, project_id, registration_id, body):
         self._require_pilot(caller, project_id)
-        encoded = self._encode(body)
+        encoded = self._encode(body.model_dump())
         key = project_id, registration_id
         source_key = project_id, body.source_registration_id
         if key == source_key:

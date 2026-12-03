@@ -31,6 +31,10 @@ class PageInput(ProjectInput):
 class RegistrationListInput(PageInput):
     scene_id: Name | None = None
     feedback_missing: bool | None = None
+    include_due_outcome: bool = Field(
+        default=False, description="Include overdue independent verification. With feedback_missing=true, "
+                                   "include registrations with either kind of gap.",
+    )
     sample_kind: Literal["natural", "exercise"] | None = None
     cursor: RegistrationID | None = None
 
@@ -71,7 +75,8 @@ class V2Tools:
         if ledger is not None:
             self._add("list_v2_registrations", RegistrationListInput, ledger.list_registrations,
                       ("project_id",), {"read", "audit"},
-                      "List project registrations. Pass feedback_missing=true for due feedback gaps.")
+                      "List project registrations. Pass feedback_missing=true for due feedback gaps, "
+                      "and include_due_outcome=true to also scan for overdue independent verification.")
             self._add("get_v2_registration", RegistrationInput, ledger.get_registration,
                       ("project_id", "registration_id"), {"read", "audit"},
                       "Read an authorized registration and its receipt pointers, optionally at a specific revision.")
@@ -95,7 +100,8 @@ class V2Tools:
             if ledger is not None and audits is not None:
                 self.managed_poll = ManagedPoll(audits, ledger, settings, self.list_audit_projects)
                 tool = Tool(name="run_v2_poll", inputSchema=ManagedPollInput.model_json_schema(),
-                            description="Preview assigned audit work, prepare a bounded opinion claim, "
+                            description="Preview assigned audit work and feedback gaps, including overdue independent "
+                                        "verification, prepare a bounded opinion claim, "
                                         "then execute or read back the saved poll ID. Multica is outside this scope.",
                             annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                                         idempotentHint=False, openWorldHint=False))

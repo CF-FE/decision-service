@@ -125,6 +125,10 @@ class DecisionOutcomePilotSettings(DecisionOutcomeProjectReader):
     sample_kind: Literal["natural", "exercise"] = "natural"
 
 
+class DecisionOutcomeReportAttester(DecisionOutcomeProjectReader):
+    secret: SecretStr = Field(min_length=32, repr=False)
+
+
 class ManagedPollTarget(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     audit_id: str
@@ -173,6 +177,7 @@ class Settings(BaseModel):
     decision_outcome_pilot: DecisionOutcomePilotSettings | None = None
     decision_outcome_pilots: tuple[DecisionOutcomePilotSettings, ...] = ()
     decision_outcome_project_reader: DecisionOutcomeProjectReader | None = None
+    decision_outcome_report_attesters: tuple[DecisionOutcomeReportAttester, ...] = ()
     managed_poll: ManagedPollSettings = Field(default_factory=ManagedPollSettings)
     # Browser exchange credentials are separate from program and OAuth identities.
     v2_web_logins: dict[Name, Caller] = Field(default_factory=dict, repr=False)
@@ -209,7 +214,9 @@ class Settings(BaseModel):
         outcome_windows = self.outcome_windows
         if len({(window.project_id, window.scene_id, window.sample_kind) for window in outcome_windows}) != len(outcome_windows):
             raise ValueError("decision outcome write windows must be unique per project, scene and sample kind")
+        attesters = self.decision_outcome_report_attesters
         outcome_scopes = {window.caller_scope for window in outcome_windows}
+        outcome_scopes.update(attester.caller_scope for attester in attesters)
         if reader := self.decision_outcome_project_reader:
             outcome_scopes.add(reader.caller_scope)
         oauth_scopes = set(self.github_oauth.principals.values()) if self.github_oauth else set()
@@ -217,6 +224,15 @@ class Settings(BaseModel):
             sum(caller.caller_scope == scope for caller in self.callers.values()) != 1 for scope in outcome_scopes
         ):
             raise ValueError("decision outcome access requires independent program identities")
+        attester_scopes = {(attester.project_id, attester.caller_scope) for attester in attesters}
+        if len(attester_scopes) != len(attesters):
+            raise ValueError("result attesters require unique project and owner scopes")
+        attester_secrets = {attester.secret.get_secret_value() for attester in attesters}
+        auth_credentials = set(self.callers) | set(self.v2_web_logins)
+        if oauth := self.github_oauth:
+            auth_credentials.update({oauth.client_secret.get_secret_value(), oauth.signing_key.get_secret_value()})
+        if len(attester_secrets) != len(attesters) or attester_secrets & auth_credentials:
+            raise ValueError("result attesters require dedicated credentials")
         for project, scope in self.v2_auditors.items():
             if not any(c.caller_scope == scope and "audit" in c.v2_grants.get(project, [])
                        for c in self.callers.values()):

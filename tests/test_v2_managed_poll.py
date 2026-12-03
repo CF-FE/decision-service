@@ -5,12 +5,14 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 from fastmcp.server.auth.providers.github import GitHubProvider
 
+from decision_service import v2_decision_outcomes, v2_ledger
 from decision_service.app import create_app
 from decision_service.settings import Settings
 
 from test_mcp import call, oauth_settings, rpc
 from test_v2_audit import open_data
 from test_v2_ledger import PROJECT_ID, auth, example
+from test_v2_outcome_observations import APPLIED, EXECUTED, FROZEN, REGISTERED, VERIFIED, observation
 from test_workspace_audit import FUTURE, WORKSPACE, directory
 
 
@@ -64,6 +66,112 @@ def _opinion(client, registration, revision=1):
                         headers=auth("reviewer")).raise_for_status().json()
     return {"audit_id": audit["audit_id"], "opinion_id": audit["opinions"][-1]["opinion_id"],
             "registration_revision": revision}
+
+
+def test_feedback_preview_unions_overdue_verification_and_receipts_without_duplicate_rows(tmp_path, monkeypatch):
+    settings, _ = _setup(tmp_path, monkeypatch, write_mode="disabled")
+    config = settings.model_dump()
+    config["decision_outcome_pilot"] = {
+        "project_id": PROJECT_ID, "scene_id": "cover.internal_review", "caller_scope": "producer",
+        "active_after": "2026-12-01T00:00:00Z",
+    }
+    settings = Settings.model_validate(config)
+    clock = [FROZEN]
+    monkeypatch.setattr(v2_ledger, "now", lambda: clock[0])
+    monkeypatch.setattr(v2_decision_outcomes, "now", lambda: clock[0])
+    root = f"/v2/projects/{PROJECT_ID}/registrations"
+    records = {}
+    names = ("both", "due-only", "receipt-only", "no-target", "not-executed", "future-action",
+             "future-check", "before-target", "met", "not-met", "undetermined", "conflict")
+    with _client(settings) as client:
+        for name in names:
+            record = example(
+                registration_id=name, registered_at=REGISTERED,
+                subject_ref={**example()["subject_ref"], "unit_id": name},
+                missing_evidence=[],
+                candidates=[{"candidate_id": "adopt", "description": "内部采用", "eligible": True, "reason": None}],
+                decision={"path": "rule", "selected_candidate_id": "adopt", "decision_id": None, "request_id": None},
+            )
+            records[name] = record
+            _registration(client, record)
+            if name not in ("receipt-only", "no-target"):
+                client.post(f"{root}/{name}/outcome/target", json={"registration_revision": 1},
+                            headers=auth("producer")).raise_for_status()
+
+        clock[0] = "2026-12-01T01:30:00.000000Z"
+        for name, record in records.items():
+            app_id, result_id = (event["event_id"] for event in record["expected_events"])
+            artifact = record["artifact_version"]
+            adopted_at = REGISTERED if name == "before-target" else APPLIED
+            executed_at = "2026-12-01T01:45:00Z" if name == "future-action" else EXECUTED
+            node = {**record["node"], "recheck_at": clock[0], "reached_at": None}
+            if name == "due-only":
+                node.update(recheck_at=None, reached_at=VERIFIED, evidence_refs=["native://node"])
+            if name == "future-check":
+                node.update(recheck_at="2026-12-01T01:31:00Z")
+            applied = dict(
+                record, revision=2, node=node, evidence_ready_at=adopted_at,
+                assignee="current-cover-owner" if name == "due-only" else record["assignee"],
+                application={"event_id": app_id, "revision": 1, "observed_at": adopted_at, "artifact_version": artifact,
+                             "selection": "recommended", "effective_candidate_id": "adopt",
+                             "evidence_refs": ["native://application"]},
+                first_effective_action=None if name == "not-executed" else {
+                    "occurred_at": executed_at, "evidence_refs": ["native://execution"],
+                },
+                result=None if name in ("both", "receipt-only") else {
+                    "event_id": result_id, "revision": 1, "observed_at": VERIFIED, "artifact_version": artifact,
+                    "goal_id": record["goal"]["goal_id"], "outcome": "pending", "evidence_refs": ["native://result"],
+                },
+            )
+            _registration(client, applied)
+            if name in ("met", "not-met", "undetermined", "conflict"):
+                verdict = "met" if name == "conflict" else name.replace("-", "_")
+                evidence = observation(applied, applied, verdict=verdict)
+                evidence["verification"]["event_id"] = f"independent-{name}"
+                endpoint = f"{root}/{name}/outcome/observations"
+                client.post(endpoint, json=evidence, headers=auth("producer")).raise_for_status()
+                if name == "conflict":
+                    other = observation(applied, applied, revision=2, verdict="not_met")
+                    client.post(endpoint, json=other, headers=auth("producer")).raise_for_status()
+
+        cursor = None
+        pages = []
+        for expected in ("both", "due-only", "receipt-only"):
+            args = {"cursor": cursor} if cursor else {}
+            page = _poll(client, "preview", view="feedback", project_id=PROJECT_ID, limit=1, **args)
+            [item] = page["items"]
+            assert item["registration_id"] == expected
+            pages.append(item)
+            cursor = page["next_cursor"]
+        assert cursor is None
+        both, due_only, receipt_only = pages
+        assert [event["kind"] for event in both["outstanding_events"]] == ["result"]
+        assert due_only["outstanding_events"] == []
+        assert "due_outcome" not in receipt_only and receipt_only["outstanding_events"]
+        assert due_only["due_outcome"] == {
+            "status": "pending", "registration_revision": 1, "frozen_at": FROZEN,
+            "artifact_version": records["due-only"]["artifact_version"], "assignee": "current-cover-owner",
+            "frozen_assignee": records["due-only"]["assignee"],
+            "node_id": records["due-only"]["node"]["node_id"], "recheck_at": None,
+            "reached_at": v2_ledger.timestamp(VERIFIED), "evidence_refs": records["due-only"]["evidence_refs"],
+            "first_effective_action": {"occurred_at": v2_ledger.timestamp(EXECUTED),
+                                       "evidence_refs": ["native://execution"]},
+        }
+        assert due_only["origin"] == records["due-only"]["origin"] and due_only["revision"] == 2
+        arguments = {"project_id": PROJECT_ID, "feedback_missing": True}
+        for flag, expected in (({}, ["both", "receipt-only"]), ({"include_due_outcome": True},
+                                                              ["both", "due-only", "receipt-only"])):
+            mcp, failed = call(client, "list_v2_registrations", {**arguments, **flag}, auth=auth("cloud-oauth"))
+            assert not failed and [item["registration_id"] for item in mcp["items"]] == expected
+            assert all(("due_outcome" in item) == (bool(flag) and item["registration_id"] != "receipt-only")
+                       for item in mcp["items"])
+        _, forbidden = call(client, "list_v2_registrations", {**arguments, "include_due_outcome": True},
+                            auth=auth("same-scope-program"))
+        assert forbidden
+        _poll(client, "preview", view="feedback", project_id="outside", error="forbidden_scope")
+        with sqlite3.connect(settings.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM v2_managed_polls").fetchone() == (0,)
+            assert conn.execute("SELECT COUNT(*) FROM v2_poll_runs").fetchone() == (0,)
 
 
 def test_managed_poll_auto_paginates_same_audit_and_preserves_historical_opinions(tmp_path, monkeypatch):

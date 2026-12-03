@@ -2,6 +2,8 @@
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import hmac
 import json
 from pathlib import Path
 import re
@@ -14,6 +16,8 @@ from unittest.mock import patch
 from decision_service import v2_decision_outcomes, v2_ledger
 from decision_service.app import create_app
 from decision_service.settings import Settings
+from decision_service.storage import canonical
+from decision_service.v2_result_reports import ReportAttestation
 
 from verify_v2_web import https_server
 
@@ -440,18 +444,24 @@ def verify(browser, expect, root, screenshots=None):
         assert context.request.get(f"{base}/v2/projects/{PROJECT}/batch-approvals").status == 403
 
 
-def verify_outcome_filter(browser, expect, root):
+def verify_outcome_filter(browser, expect, root, screenshots=None):
     scene = "cover.internal_review"
+    audio_scene = "audio.targeted-rework"
+    legacy_project = "legacy-project"
     current = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=2)
     archived = current - timedelta(days=8)
     received_at = archived
     auth = {"Authorization": "Bearer producer"}
+    attestation_secret = "isolated-result-report-fixture-secret"
     app = create_app(Settings(
         db_path=root / "outcome-filter.sqlite3",
-        callers={"producer": role("source", {PROJECT_ID: ["register", "read"]})},
-        v2_web_logins={REVIEW_TOKEN: role("reviewer", {PROJECT_ID: ["review", "read"]})},
-        decision_outcome_pilots=({"project_id": PROJECT_ID, "scene_id": scene,
-                                  "caller_scope": "source", "active_after": (archived - timedelta(days=1)).isoformat()},),
+        callers={"producer": role("source", {PROJECT_ID: ["register", "read"], legacy_project: ["register", "read"]})},
+        v2_web_logins={REVIEW_TOKEN: role("reviewer", {PROJECT_ID: ["review", "read"], legacy_project: ["read"]})},
+        decision_outcome_pilots=tuple(
+            {"project_id": PROJECT_ID, "scene_id": scene_id, "caller_scope": "source",
+             "active_after": (archived - timedelta(days=1)).isoformat()} for scene_id in (scene, audio_scene)),
+        decision_outcome_report_attesters=({"project_id": PROJECT_ID, "caller_scope": "source",
+                                             "secret": attestation_secret},),
     ))
     def clock():
         return v2_ledger.timestamp(received_at.isoformat())
@@ -461,15 +471,16 @@ def verify_outcome_filter(browser, expect, root):
           browser.new_context(ignore_https_errors=True) as context):
         collection = f"{base}/v2/projects/{PROJECT_ID}/registrations"
 
-        def seed(identifier, *, freeze=True, **overrides):
-            payload = example(registration_id=identifier, origin=None, scene_id=scene, sample_kind="natural",
+        def seed(identifier, *, freeze=True, project=PROJECT_ID, scene_id=scene, **overrides):
+            project_collection = f"{base}/v2/projects/{project}/registrations"
+            payload = example(registration_id=identifier, origin=None, scene_id=scene_id, sample_kind="natural",
                               registered_at=(received_at - timedelta(seconds=1)).isoformat(),
                               subject_ref={"task_id": identifier, "unit_id": "main", "unit_id_source": "adapter"},
                               **overrides)
-            reply = context.request.post(collection, data=payload, headers=auth)
+            reply = context.request.post(project_collection, data=payload, headers=auth)
             assert reply.ok, reply.text()
             if freeze:
-                reply = context.request.post(f"{collection}/{identifier}/outcome/target",
+                reply = context.request.post(f"{project_collection}/{identifier}/outcome/target",
                                              data={"registration_revision": 1}, headers=auth)
                 assert reply.ok, reply.text()
             return payload
@@ -480,7 +491,13 @@ def verify_outcome_filter(browser, expect, root):
              "observed_at": archived.isoformat(), "goal_id": "internal-assembly", "artifact_version": "cover-r1",
              "outcome": "unknown", "evidence_refs": ["original-result"]})
         received_at = current
-        changed = seed("changes-after-selection", missing_evidence=[],
+        seed("changes-after-selection", freeze=False, project=legacy_project, result={
+            "event_id": "cover.1.result", "revision": 1, "observed_at": current.isoformat(),
+            "goal_id": "internal-assembly", "artifact_version": "cover-r1", "outcome": "unknown",
+            "evidence_refs": ["fixture://original-legacy-cover"],
+        })
+        changed = seed("changes-after-selection", scene_id=audio_scene, artifact_version="p023-split-v3.1",
+                       missing_evidence=[],
                        candidates=[{"candidate_id": "adopt", "description": "内部采用", "eligible": True, "reason": None}],
                        decision={"path": "rule", "selected_candidate_id": "adopt", "decision_id": None, "request_id": None})
         for index in range(31):
@@ -528,16 +545,49 @@ def verify_outcome_filter(browser, expect, root):
         expect(approve).to_have_text("批量认可（32 条）")
         all_rows.uncheck()
         page.get_by_role("checkbox", name=re.compile(r"^勾选登记 changes-after-selection ·")).check()
+        row("changes-after-selection").click()
+        reports = page.get_by_role("region", name="结果上报记录")
+        expect(reports.get_by_role("status")).to_have_text("暂无结果上报记录，等待核验结果入账。")
+        expect(reports.get_by_role("table")).to_have_count(0)
 
         outcome_path = f"{collection}/{changed['registration_id']}/outcome"
-        reply = context.request.post(outcome_path + "/observations", headers=auth, data={
+        verification_ref = "https://multica.example.invalid/p023#comment-review"
+        verifier = {"kind": "agent", "id": "10000000-0000-4000-8000-000000000008"}
+        native_reporter = {"kind": "agent", "id": "10000000-0000-4000-8000-000000000009"}
+        dot_actor = {"kind": "member", "id": "10000000-0000-4000-8000-000000000010"}
+        report_ref = "https://multica.example.invalid/p023#comment-report"
+
+        def attest(result, **native):
+            proof = ReportAttestation.model_validate({**native, "signature": "0" * 64}).model_dump(exclude={"signature"})
+            result_body = v2_decision_outcomes.ObserveOutcome.model_validate(result).model_dump(exclude={"report_attestation"})
+            signed = canonical(["decision-service.outcome-report.v1", PROJECT_ID, changed["registration_id"], "source",
+                                result_body, proof]).encode("utf-8")
+            signature = hmac.new(attestation_secret.encode("utf-8"), signed, sha256).hexdigest()
+            return {**result, "report_attestation": {**proof, "signature": signature}}
+
+        observation = {
             "revision": 1, "application_registration_revision": 2, "application_event_id": application_event,
             "application_revision": 1, "execution": {"event_id": "run:changed", "occurred_at": executed_at,
                                                       "evidence_ref": "execution"},
-            "verification": {"event_id": "verification:changed", "occurred_at": verified_at, "evidence_ref": "test"},
+            "verification": {"event_id": "verification:changed", "occurred_at": verified_at, "evidence_ref": verification_ref},
             "verification_registration_id": changed["registration_id"], "verification_registration_revision": 2,
-            "outcome": "not_met", "reason": "独立复核未达标", "evidence_refs": ["test"],
-        })
+            "outcome": "not_met", "reason": "独立复核未达标", "evidence_refs": [verification_ref],
+        }
+        reply = context.request.post(outcome_path + "/observations", headers=auth,
+                                     data=attest(observation, verifier=verifier))
+        assert reply.ok, reply.text()
+        corrected_verification_ref = "https://multica.example.invalid/p023#comment-corrected-review"
+        correction = {**observation, "revision": 2, "supersedes_revision": 1,
+                      "verification": {"event_id": "verification:correction", "evidence_ref": corrected_verification_ref,
+                                       "occurred_at": (current + timedelta(seconds=6)).isoformat()},
+                      "evidence_refs": [corrected_verification_ref]}
+        signed_report = attest(
+            correction, verifier=verifier, native_reporter=native_reporter, represented=verifier,
+            report_reference=report_ref, delegation_reference="https://multica.example.invalid/p023#comment-delegation",
+            dot_followup={"actor": dot_actor, "reference": "https://multica.example.invalid/p023#comment-followup"},
+        )
+        received_at = current + timedelta(seconds=7)
+        reply = context.request.post(outcome_path + "/observations", headers=auth, data=signed_report)
         assert reply.ok, reply.text()
 
         with page.expect_request(lambda request: request.method == "POST" and request.url.endswith("/batch-approvals")) as approval:
@@ -550,14 +600,49 @@ def verify_outcome_filter(browser, expect, root):
         expect(rows).to_have_count(1)
         expect(row("changes-after-selection")).to_be_visible()
         expect(page.locator("#batch-total")).to_have_text("（1 条）")
+        direct_path = re.compile(rf"/projects/{PROJECT_ID}/registrations/changes-after-selection/result-reports\?")
+        page.route(direct_path, lambda route: route.continue_(url=route.request.url.replace("limit=20", "limit=1")))
         row("changes-after-selection").click()
         detail = page.locator("#detail")
-        expect(detail.get_by_text("未达成", exact=True)).to_be_visible()
-        expect(detail.get_by_text("独立核验", exact=False)).to_be_visible()
+        target = detail.locator(".detail-section").filter(has=page.get_by_role("heading", name="目标与判断"))
+        expect(target.get_by_text("未达成", exact=True)).to_be_visible()
+        expect(target.get_by_text("独立核验", exact=False)).to_be_visible()
+        table = reports.get_by_role("table", name="结果上报记录")
+        expect(table.get_by_role("columnheader")).to_have_text(["核验时间", "入账时间", "结论", "核验人", "上报人", "上报方式"])
+        expect(table.get_by_text("当前有效", exact=True)).to_be_visible()
+        expect(table.locator("time")).to_have_count(2)
+        expect(table.locator("time").nth(0)).to_have_attribute(
+            "datetime", v2_ledger.timestamp(correction["verification"]["occurred_at"]))
+        expect(table.locator("time").nth(1)).to_have_attribute("datetime", clock())
+        values = table.locator(".result-report-values")
+        expect(values.get_by_title(verifier["id"], exact=True)).to_be_visible()
+        expect(values.get_by_title(native_reporter["id"], exact=True)).to_be_visible()
+        expect(values.get_by_text("入账身份 · source", exact=True)).to_be_visible()
+        expect(values.get_by_role("cell", name="代报 已关联 Dot 催办", exact=True)).to_be_visible()
+        expect(values.get_by_text("已关联 Dot 催办", exact=True)).to_be_visible()
+        summary = table.locator("summary")
+        summary.focus()
+        page.keyboard.press("Enter")
+        expect(table.get_by_text("p023-split-v3.1", exact=True)).to_be_visible()
+        expect(table.get_by_text("替代修订", exact=True)).to_be_visible()
+        expect(table.get_by_text(native_reporter["id"], exact=True)).to_be_visible()
+        expect(table.get_by_role("link", name=report_ref)).to_have_attribute("href", report_ref)
+        expect(table.get_by_text("代报授权", exact=True)).to_be_visible()
+        if screenshots:
+            reports.screenshot(path=screenshots / "result-report-history-desktop.png")
+        reports.get_by_role("button", name="加载更多结果记录").click()
+        expect(table.locator(".result-report-values")).to_have_count(2)
+        expect(table.get_by_text("当前有效", exact=True)).to_have_count(1)
+        expect(values.nth(1).get_by_title(verifier["id"], exact=True)).to_be_visible()
+        expect(values.nth(1).get_by_title(native_reporter["id"], exact=True)).to_have_count(0)
+        expect(values.nth(1).get_by_role("cell", name="未记录 入账身份 · source", exact=True)).to_be_visible()
+        expect(reports.get_by_role("button", name="加载更多结果记录")).to_be_hidden()
+        page.unroute(direct_path)
         detail.get_by_label("查看修订").fill("1")
         detail.get_by_role("button", name="读取版本").click()
-        expect(detail.get_by_text("暂无结果", exact=True)).to_be_visible()
-        expect(detail.get_by_text("独立核验", exact=False)).to_have_count(0)
+        expect(target.get_by_text("暂无结果", exact=True)).to_be_visible()
+        expect(target.get_by_text("独立核验", exact=False)).to_have_count(0)
+        expect(reports.get_by_role("status")).to_have_text("暂无结果上报记录。")
 
         page.locator('[data-view="archive"]').click()
         expect(status).to_have_value("")
@@ -578,15 +663,45 @@ def verify_outcome_filter(browser, expect, root):
         submit.click()
         expect(rows).to_have_count(1)
         row("archived-unknown").click()
-        expect(detail.get_by_text("未核实", exact=True)).to_be_visible()
-        expect(detail.get_by_text("原登记回执", exact=False)).to_be_visible()
+        expect(target.get_by_text("未核实", exact=True)).to_be_visible()
+        expect(target.get_by_text("原登记回执", exact=False)).to_be_visible()
         page.locator('[data-view="audits"]').click()
         expect(status).to_be_hidden()
         page.locator('[data-view="registrations"]').click()
         expect(status).to_have_value("not_met")
+        delayed = []
+        page.route(direct_path, lambda route: delayed.append(route))
+        with page.expect_request(direct_path):
+            row("changes-after-selection").click()
+        expect(reports.get_by_role("status")).to_have_text("正在读取结果上报记录…")
+
+        legacy_path = re.compile(rf"/projects/{legacy_project}/registrations/changes-after-selection/result-reports\?")
+        page.route(legacy_path, lambda route: route.abort(), times=1)
+        page.locator("#project").select_option(legacy_project)
+        status.select_option("unknown")
+        submit.click()
+        row("changes-after-selection").click()
+        expect(target.get_by_text("未核实", exact=True)).to_be_visible()
+        expect(reports.get_by_role("status")).to_contain_text("结果上报记录读取失败")
+        reports.get_by_role("button", name="重试读取结果上报记录").click()
+        expect(table.get_by_text("当前状态", exact=True)).to_be_visible()
+        expect(table.get_by_text("原登记观察", exact=True)).to_be_visible()
+        expect(table.get_by_text("入账身份 · source", exact=True)).to_be_visible()
+        expect(table.get_by_text(verifier["id"], exact=True)).to_have_count(0)
+        expect(table.locator("summary")).to_have_text("原件与修订 · 原登记回执 1")
+        with page.expect_response(direct_path) as old_reply:
+            delayed[0].fulfill(response=delayed[0].fetch())
+        assert old_reply.value.ok
+        old_reply.value.finished()
+        expect(table.get_by_text("未核实", exact=True)).to_be_visible()
+        expect(table.get_by_text("未达成", exact=True)).to_have_count(0)
         page.set_viewport_size({"width": 390, "height": 844})
-        expect(status).to_be_visible()
+        table.locator("summary").click()
+        expect(table.get_by_text("cover-r1", exact=True)).to_be_visible()
+        assert table.locator(".result-report-values").evaluate("row => getComputedStyle(row).display") == "grid"
         assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
+        if screenshots:
+            reports.screenshot(path=screenshots / "result-report-history-mobile.png")
         assert not page_errors, page_errors
 
 
@@ -605,11 +720,11 @@ def main():
     with TemporaryDirectory(prefix="decision-v2-review-controls-") as folder, sync_playwright() as playwright:
         with playwright.chromium.launch(executable_path=args.executable_path) as browser:
             verify(browser, expect, Path(folder), args.screenshots)
-            verify_outcome_filter(browser, expect, Path(folder))
+            verify_outcome_filter(browser, expect, Path(folder), args.screenshots)
     print(json.dumps({"browser": "chromium", "scoped_project_names": True, "ordinary_opinion_retry": True,
                       "scene_query_and_pagination": True, "batch_opinion_retry": True,
                       "selection_and_sticky_detail": True, "related_audit_claim_and_focus": True,
-                      "target_outcome_filter": True}))
+                      "target_outcome_filter": True, "result_report_history": True}))
 
 
 if __name__ == "__main__":

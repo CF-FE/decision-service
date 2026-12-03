@@ -48,20 +48,56 @@ def project_observations(current, observations):
     return effective["outcome"] if effective else "pending", latest, effective, frontier
 
 
-def registration_outcomes(conn, project_id, registrations):
+def _overdue_verification(registration, target, as_of):
+    application = registration["application"]
+    action = registration["first_effective_action"]
+    if (application is None or application["selection"] == "unknown"
+            or application["effective_candidate_id"] is None or action is None):
+        return None
+    adopted_at, executed_at = application["observed_at"], action["occurred_at"]
+    if not target["frozen_at"] < adopted_at <= executed_at <= as_of or (
+        adopted_at == executed_at and not set(application["evidence_refs"]).intersection(action["evidence_refs"])
+    ):
+        return None
+    node = registration["node"]
+    if not any(instant is not None and instant <= as_of for instant in (node["recheck_at"], node["reached_at"])):
+        return None
+    return {
+        "status": "pending",
+        "registration_revision": target["registration_revision"],
+        "frozen_at": target["frozen_at"],
+        "artifact_version": registration["artifact_version"],
+        "assignee": registration["assignee"],
+        "frozen_assignee": target["frozen_assignee"],
+        "node_id": node["node_id"],
+        "recheck_at": node["recheck_at"],
+        "reached_at": node["reached_at"],
+        "evidence_refs": registration["evidence_refs"],
+        "first_effective_action": action,
+    }
+
+
+def registration_outcomes(conn, project_id, registrations, *, due_as_of=None):
     """Read current statuses together for registrations already visible to the caller."""
     if not registrations:
         return {}
     histories = {}
+    targets = {}
     for row in conn.execute("""
-        SELECT target.registration_id, observation.body
+        SELECT target.registration_id, target.registration_revision,
+               json_extract(target.body, '$.frozen_at') AS frozen_at,
+               json_extract(frozen.body, '$.assignee') AS frozen_assignee, observation.body
         FROM v2_decision_outcome_targets AS target
+        LEFT JOIN v2_registration_revisions AS frozen
+            ON ? AND (frozen.project_id, frozen.registration_id, frozen.revision)
+                = (target.project_id, target.registration_id, target.registration_revision)
         LEFT JOIN v2_decision_outcome_observations AS observation
-            USING (project_id, registration_id)
+            ON (observation.project_id, observation.registration_id) = (target.project_id, target.registration_id)
         WHERE target.project_id = ? AND target.registration_id IN (SELECT value FROM json_each(?))
         ORDER BY target.registration_id, observation.revision DESC
-    """, (project_id, canonical(list(registrations)))):
+    """, (due_as_of is not None, project_id, canonical(list(registrations)))):
         history = histories.setdefault(row["registration_id"], [])
+        targets.setdefault(row["registration_id"], row)
         if row["body"] is not None:
             history.append(json.loads(row["body"]))
     outcomes = {}
@@ -73,5 +109,10 @@ def registration_outcomes(conn, project_id, registrations):
             status, source = result["outcome"], "registration"
         else:
             status, source = "no_result", None
-        outcomes[registration_id] = {"outcome_status": status, "outcome_source": source}
+        outcome = {"outcome_status": status, "outcome_source": source}
+        if due_as_of is not None and source == "direct" and status == "pending":
+            due = _overdue_verification(registration, targets[registration_id], due_as_of)
+            if due is not None:
+                outcome["due_outcome"] = due
+        outcomes[registration_id] = outcome
     return outcomes

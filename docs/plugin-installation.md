@@ -60,6 +60,8 @@ rtk proxy .venv/bin/python plugin/package_plugin.py cloud-skill \
 
 已启用受管签收的原计划应先持久留存 `prepare` 返回的 `poll_id`。准备回包不明时，可使用原已留存的 `idempotency_key` 及同一输入重新读取；执行回包不明先按原 `poll_id` 查 `status`，需要续查时再沿原号 `execute`。有限签收票的完成状态只覆盖指定意见，完整分页、到期反馈、Multica 原件与完整巡查回执沿各自原流程。[受管巡查提案](v2/dot-mcp-poll-feasibility.md)
 
+部署支持到期独立核验追收的服务后，以原计划身份只读验证 `run_v2_poll` 的 `preview`、`view: "feedback"` 能在具备条件的原登记上读回 `due_outcome`。沿现有接入方式更新云端插件 Skill，再核两条原计划的生效正文及各自真实后台回执。[原卡追收与计划复核](v2/dot-worker.md#已执行但缺独立核验的到期追收)
+
 ## 验证
 
 ```sh

@@ -17,6 +17,7 @@ from .v2_auth import require_audit_read, require_project
 from .v2_cases import verify_case_reference
 from .v2_metrics import summarize
 from .v2_outcome_projection import RegistrationOutcomeStatus, registration_outcomes
+from .v2_result_reports import result_reports
 from .v2_registration_archive import ARCHIVED_REGISTRATION_SQL, REGISTRATION_ARCHIVE_SCHEMA
 from .v2_review_opinions import ReviewOpinion, latest_review_opinions
 
@@ -296,6 +297,15 @@ class V2Ledger:
                     FOREIGN KEY (project_id, registration_id)
                         REFERENCES v2_registrations(project_id, registration_id)
                 );
+                CREATE TABLE IF NOT EXISTS v2_registration_result_reporters (
+                    project_id TEXT NOT NULL,
+                    registration_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    caller_scope TEXT NOT NULL,
+                    PRIMARY KEY (project_id, registration_id, revision),
+                    FOREIGN KEY (project_id, registration_id, revision)
+                        REFERENCES v2_registration_revisions(project_id, registration_id, revision)
+                );
             """ + REGISTRATION_ARCHIVE_SCHEMA + "COMMIT;")
 
     def mount(self, app, authenticate):
@@ -341,6 +351,19 @@ class V2Ledger:
                          revision: Annotated[int, Query(gt=0, le=2**63 - 1)] | None = None):
             return self.get_registration(caller, project_id, registration_id, revision=revision, include_review=True)
 
+        @app.get(path + "/{registration_id}/result-reports")
+        def registration_result_reports(project_id: str, registration_id: RegistrationID, caller: Auth,
+                                        registration_revision: Annotated[int, Query(gt=0, le=2**63 - 1)] | None = None,
+                                        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+                                        cursor: str | None = None):
+            self._require_read(caller, project_id)
+            key = project_id, registration_id
+            with self.store.transaction() as conn:
+                row = self._registration_row(conn, *key, revision=registration_revision)
+                if row is None:
+                    raise APIError("not_found")
+                return result_reports(conn, key, row, limit=limit, cursor=cursor)
+
         @app.get("/v2/projects/{project_id}/metrics")
         def metrics(project_id: str, caller: Auth, start: Timestamp, end: Timestamp,
                     scene_id: str | None = None, goal_id: str | None = None, scene_query: str | None = None):
@@ -375,12 +398,13 @@ class V2Ledger:
             if body.revision != (1 if current is None else current["revision"] + 1):
                 raise APIError("revision_conflict")
 
-            if current is None:
+            previous = json.loads(current["body"]) if current is not None else None
+            if previous is None:
                 for case in data["case_refs"]:
                     verify_case_reference(conn, caller, case)
                 self._insert_registration(conn, caller, project_id, body)
             else:
-                self._check_update(json.loads(current["body"]), data)
+                self._check_update(previous, data)
                 conn.execute("""
                     UPDATE v2_registrations SET latest_revision = ?
                     WHERE project_id = ? AND registration_id = ?
@@ -390,6 +414,9 @@ class V2Ledger:
                     (project_id, registration_id, revision, received_at, body)
                 VALUES (?, ?, ?, ?, ?)
             """, (*key, body.revision, as_of, encoded))
+            if data["result"] is not None and (previous is None or previous["result"] != data["result"]):
+                conn.execute("INSERT INTO v2_registration_result_reporters VALUES (?, ?, ?, ?)",
+                             (*key, body.revision, caller.caller_scope))
             row = self._registration_row(conn, *key)
             return {"registration": self._project(conn, row, as_of, caller), "duplicate": False}
 
@@ -587,7 +614,7 @@ class V2Ledger:
 
     def list_registrations(self, caller, project_id, *, scene_id=None, limit=50, cursor=None,
                            feedback_missing=None, sample_kind=None, scene_query=None, review_status=None,
-                           outcome_status=None, archive_scope=None, archive_as_of=None):
+                           outcome_status=None, include_due_outcome=False, archive_scope=None, archive_as_of=None):
         self._require_read(caller, project_id)
         if review_status is not None:
             require_project(caller, project_id, "review")
@@ -612,6 +639,7 @@ class V2Ledger:
                 conn, caller, project_id, as_of, scene_id=scene_id, scene_query=scene_query,
                 sample_kind=sample_kind, feedback_missing=feedback_missing, after=after,
                 review_status=review_status, opinions=opinions, outcome_status=outcome_status,
+                include_due_outcome=include_due_outcome,
                 archive_scope=archive_scope, archive_window=archive_window,
             ):
                 if len(items) == limit:
@@ -708,7 +736,7 @@ class V2Ledger:
     def _matching_registrations(self, conn, caller, project_id, as_of, *, scene_id=None, scene_query=None,
                                 sample_kind=None, feedback_missing=None, after=("", ""),
                                 review_status=None, opinions=None, outcome_status=None, include_outcome=True,
-                                archive_scope=None, archive_window=None):
+                                include_due_outcome=False, archive_scope=None, archive_window=None):
         scene_query = (scene_query or "").strip()
         descending = archive_scope == "archived"
         comparison, direction = ("<", "DESC") if descending else (">", "ASC")
@@ -734,7 +762,8 @@ class V2Ledger:
                 page = [row for row in page if row["registration_id"] in opinions
                         and opinions[row["registration_id"]]["opinion"] == review_status]
             snapshots = {row["registration_id"]: json.loads(row["body"]) for row in page}
-            outcomes = (registration_outcomes(conn, project_id, snapshots)
+            outcomes = (registration_outcomes(conn, project_id, snapshots,
+                                              due_as_of=as_of if include_due_outcome else None)
                         if include_outcome or outcome_status is not None else {})
             for row in page:
                 registration_id = row["registration_id"]
@@ -742,9 +771,8 @@ class V2Ledger:
                 if outcome_status is not None and outcome["outcome_status"] != outcome_status:
                     continue
                 item = self._project(conn, row, as_of, caller, data=snapshots[registration_id])
-                if feedback_missing is None or feedback_missing == any(
-                    event["due"] for event in item["outstanding_events"]
-                ):
+                is_due = "due_outcome" in outcome or any(event["due"] for event in item["outstanding_events"])
+                if feedback_missing is None or feedback_missing == is_due:
                     if include_outcome:
                         item.update(outcome)
                     yield item

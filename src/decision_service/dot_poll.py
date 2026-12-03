@@ -333,9 +333,11 @@ async def follow_handoff(decision, multica, state, project_id, audit, native_sen
         return {**status, "revision": audit["revision"], "status": stage, "reason": reason, "handoff_id": handoff_id}
 
 
-def native_evidence_ref(ref, issue_id):
+def native_evidence_ref(ref, issue_id, *, instance_id=None):
     """Parse registered comment links as identifiers. Never follow their URLs."""
     prefixes = ("multica:comment:", f"multica:{issue_id}#comment-", f"multica:issue:{issue_id}#comment-")
+    if instance_id is not None:
+        prefixes += (f"multica:{instance_id}:{issue_id}:comment:",)
     value = next((ref[len(prefix):] for prefix in prefixes if ref.startswith(prefix)), None)
     if value is None:
         try:
@@ -356,6 +358,14 @@ def native_evidence_ref(ref, issue_id):
     except ValueError:
         return None
     return comment_id, int(revision) if separator else None
+
+
+def in_thread(comment_id, comments, anchor):
+    visited = set()
+    while comment_id in comments and comment_id not in visited and comment_id != anchor:
+        visited.add(comment_id)
+        comment_id = comments[comment_id]["parent_id"]
+    return comment_id == anchor
 
 
 def registration_evidence(registration, comments):
@@ -384,12 +394,7 @@ def registration_evidence(registration, comments):
                 continue
             # The gateway verifies the complete root tree. The registration can
             # point at a narrower subtree, so also check that anchor's lineage.
-            current = comment_id
-            visited = set()
-            while current in by_id and current not in visited and current != origin["parent_comment_id"]:
-                visited.add(current)
-                current = by_id[current]["parent_id"]
-            if current != origin["parent_comment_id"]:
+            if not in_thread(comment_id, by_id, origin["parent_comment_id"]):
                 continue
             source = comment_reference({"thread": origin}, row)
             expected_marker = {"registration_id": registration["registration_id"], "kind": kind,
@@ -497,10 +502,156 @@ async def reconcile_due_feedback(decision, multica, project_id, registration, ev
     return result
 
 
+def native_time(value):
+    instant = datetime.fromisoformat(value)
+    if instant.utcoffset() is None:
+        raise ValueError("Native event time lacks an offset")
+    return instant
+
+
+def outcome_marker(comment):
+    content = comment["content"].strip()
+    if content.startswith("/note\n"):
+        content = content[len("/note\n"):].lstrip()
+    marker = "FANREN-ADR005\n"
+    payload = content[len(marker):] if content.startswith(marker) else content.rpartition("\n" + marker)[2]
+    try:
+        fields = json.loads(payload)
+    except ValueError:
+        return None
+    return fields if isinstance(fields, dict) else None
+
+
+def immutable_outcome_comment(comment):
+    created = native_time(comment["created_at"])
+    return (comment["type"] == "comment" and comment.get("deleted_at") is None
+            and comment["author_type"] == "agent" and comment["revision"] == 1
+            and native_time(comment["updated_at"]) == created)
+
+
+def original_outcome_event(refs, comments, origin, *, kind, author, unit_id, version):
+    matching = {}
+    for ref in refs:
+        parsed = native_evidence_ref(ref, origin["issue_id"], instance_id=origin["instance_id"])
+        if parsed is None:
+            continue
+        comment_id, revision = parsed
+        comment = comments.get(comment_id)
+        if not comment or comment["author_id"] != author or not immutable_outcome_comment(comment):
+            continue
+        if revision is not None and revision != comment["revision"]:
+            continue
+        marker = outcome_marker(comment)
+        if marker and (marker.get("kind"), marker.get("unit_id"), marker.get("artifact_version")) == (
+            kind, unit_id, version
+        ):
+            matching[comment_id] = (comment, marker)
+    if len(matching) != 1:
+        raise PollError(f"original_outcome_{kind}_unconfirmed")
+    return next(iter(matching.values()))
+
+
+async def reconcile_due_outcome(decision, multica, project_id, registration):
+    target = registration["due_outcome"]
+    registration_id = registration["registration_id"]
+    origin = registration.get("origin")
+    result = {
+        "registration_id": registration_id, "revision": registration["revision"], "target": target,
+        "follow_up_id": operation_id(registration_id, "due-outcome", [project_id, target["registration_revision"]]),
+        "status": "needs_evidence",
+    }
+    try:
+        if not origin or origin["project_id"] != project_id:
+            raise PollError("original_thread_not_registered")
+        if multica is None:
+            raise PollError("multica_scope_unavailable")
+        rows = await thread_comments(multica, thread_arguments(origin))
+        by_id = {row["id"]: row for row in rows}
+        if len(by_id) != len(rows):
+            raise PollError("duplicate_comment_in_thread")
+        comments = {key: row for key, row in by_id.items() if in_thread(key, by_id, origin["parent_comment_id"])}
+        unit_id, version = registration["subject_ref"]["unit_id"], target["artifact_version"]
+        assignee = target["assignee"]
+        owner_kind, _, owner = target["frozen_assignee"].partition(":")
+        if owner_kind != "agent" or not owner or assignee != target["frozen_assignee"]:
+            raise PollError("original_outcome_owner_unconfirmed")
+        preparation, scope = original_outcome_event(
+            target["evidence_refs"], comments, origin, kind="prepare", author=owner, unit_id=unit_id, version=version,
+        )
+        producer, reviewer = scope["producer_id"], scope["reviewer_id"]
+        if (str(UUID(producer)) != producer or str(UUID(reviewer)) != reviewer or reviewer in {producer, owner}
+                or scope.get("execution_started") is not False or scope.get("acceptance_node") != target["node_id"]
+                or (scope.get("goal_scope"), scope.get("criterion")) !=
+                   (registration["goal"]["goal_id"], registration["goal"]["criterion"])):
+            raise PollError("original_outcome_preparation_mismatch")
+        frozen_at = native_time(target["frozen_at"])
+        action = target["first_effective_action"]
+        execution_at = native_time(action["occurred_at"])
+        execution, executed = original_outcome_event(
+            action["evidence_refs"], comments, origin, kind="execution", author=producer, unit_id=unit_id, version=version,
+        )
+        execution_revision = executed.get("registration_revision", target["registration_revision"])
+        if (not native_time(preparation["created_at"]) <= frozen_at < execution_at
+                or native_time(execution["created_at"]) != execution_at
+                or executed.get("occurred_at") is not None and native_time(executed["occurred_at"]) != execution_at
+                or executed.get("registration_id", registration_id) != registration_id
+                or type(execution_revision) is not int
+                or not target["registration_revision"] <= execution_revision <= registration["revision"]):
+            raise PollError("original_outcome_execution_mismatch")
+        thread = {"thread": origin}
+        result.update(origin=origin, prepare=comment_reference(thread, preparation),
+                      execution=comment_reference(thread, execution))
+        candidates = []
+        ambiguous = False
+        for row in comments.values():
+            if row["type"] != "comment" or row.get("deleted_at") is not None:
+                continue
+            marker = outcome_marker(row)
+            if not marker:
+                ambiguous |= row["author_id"] == reviewer and native_time(row["created_at"]) > execution_at
+                continue
+            if marker.get("kind") == "verification" and (
+                marker.get("execution_comment_id") == execution["id"]
+                or marker.get("registration_id") == registration_id
+            ):
+                candidates.append((row, marker))
+        if not candidates and not ambiguous:
+            return {**result, "status": "awaiting_verification", "owner": f"agent:{reviewer}"}
+        if len(candidates) != 1:
+            raise PollError("original_outcome_verification_ambiguous")
+        verification, verified = candidates[0]
+        revision = verified.get("registration_revision")
+        if (verification["author_id"] != reviewer or not immutable_outcome_comment(verification)
+                or native_time(verification["created_at"]) <= execution_at
+                or verified.get("occurred_at") is not None
+                   and native_time(verified["occurred_at"]) != native_time(verification["created_at"])
+                or (verified.get("unit_id"), verified.get("artifact_version"), verified.get("registration_id"),
+                    verified.get("execution_comment_id")) != (unit_id, version, registration_id, execution["id"])
+                or type(revision) is not int or not execution_revision <= revision <= registration["revision"]
+                or verified.get("outcome") not in {"met", "not_met"}
+                or not isinstance(verified.get("reason"), str) or not verified["reason"].strip()
+                or not isinstance(verified.get("evidence_refs"), list) or not verified["evidence_refs"]
+                or not all(isinstance(ref, str) and ref.strip() for ref in verified["evidence_refs"])):
+            raise PollError("original_outcome_verification_unconfirmed")
+        observed = await decision("get_v2_registration", {
+            "project_id": project_id, "registration_id": registration_id, "revision": revision,
+        })
+        if (observed["project_id"], observed["registration_id"], observed["revision"], observed["artifact_version"],
+            observed["first_effective_action"]) != (project_id, registration_id, revision, version, action):
+            raise PollError("verification_registration_mismatch")
+        return {**result, "status": "awaiting_owner_reconciliation", "owner": assignee,
+                "verification": comment_reference(thread, verification)}
+    except PollError as error:
+        result["evidence_problem"] = error.code
+    except (AttributeError, KeyError, TypeError, ValueError):
+        result["evidence_problem"] = "invalid_outcome_readback"
+    return result
+
+
 async def scan_project(decision, multica, state, project_id, run_id, limit, *, native_sender=None):
     report = state.begin(project_id, run_id, timestamp())
     result = {"project_id": project_id, "run_id": run_id, "new": [], "in_progress": [],
-              "due_feedback": [], "work": []}
+              "due_feedback": [], "due_outcomes": [], "work": []}
     if report.get("finished_at"):
         return {**result, "poll": report, "already_finished": True, "last_complete_at": state.last_complete(project_id),
                 "unconfirmed_poll_reports": await sync_reports(decision, state, project_id)}
@@ -521,27 +672,39 @@ async def scan_project(decision, multica, state, project_id, run_id, limit, *, n
         report["problem"] = "audit_scan_interrupted"
         result.update(new=[], in_progress=[])
         audits = []
-    due_registrations = []
+    due_registrations, due_outcomes = [], []
     try:
         registrations = await pages(decision, "list_v2_registrations",
-                                    {"project_id": project_id, "feedback_missing": True, "limit": limit})
+                                    {"project_id": project_id, "feedback_missing": True,
+                                     "include_due_outcome": True, "limit": limit})
+        identities = [registration["registration_id"] for registration in registrations]
+        if len(set(identities)) != len(identities):
+            raise PollError("duplicate_registration_in_scan")
         for registration in registrations:
             if registration["project_id"] != project_id:
                 raise PollError("registration_scope_mismatch")
             due = [event for event in registration["outstanding_events"] if event.get("due") is True]
             if due:
                 due_registrations.append((registration, due))
+            target = registration.get("due_outcome")
+            if target is not None:
+                if (not isinstance(target, dict) or target.get("status") != "pending"
+                        or type(target.get("registration_revision")) is not int or target["registration_revision"] < 1):
+                    raise PollError("invalid_due_outcome")
+                due_outcomes.append(registration)
         report["registration_list_complete"] = True
         state.save(project_id, report)
     except (PollError, KeyError, TypeError):
         report["problem"] = "registration_scan_interrupted" if "problem" not in report else "both_scans_interrupted"
-        due_registrations = []
+        due_registrations, due_outcomes = [], []
 
     pending_multica = 0
     for registration, due_events in due_registrations:
         result["due_feedback"].append(
             await reconcile_due_feedback(decision, multica, project_id, registration, due_events)
         )
+    for registration in due_outcomes:
+        result["due_outcomes"].append(await reconcile_due_outcome(decision, multica, project_id, registration))
     for audit in audits:
         audit_id = audit["audit_id"]
         try:
