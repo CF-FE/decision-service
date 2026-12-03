@@ -28,7 +28,7 @@ def test_local_marketplace_contains_the_skill_and_native_auth(tmp_path, extra_ar
     manifest = json.loads((local / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
     mcp = json.loads((local / manifest["mcpServers"]).read_text(encoding="utf-8"))
     assert manifest["name"] == "decision-service"
-    assert manifest["version"] == "0.1.4"
+    assert manifest["version"] == "0.1.5"
     assert (local / manifest["skills"] / "decision-service/SKILL.md").read_bytes() == SKILL.read_bytes()
     assert mcp["mcpServers"]["decision-service"] == {"url": ENDPOINT, **credentials}
 
