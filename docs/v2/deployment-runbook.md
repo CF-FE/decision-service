@@ -65,6 +65,10 @@
 
 跨端回退先恢复 Mac 旧入口，再撤掉服务默认项。Mac 暂时不能恢复时，保留现有映射，以便已经排队且省略 bank 的新请求照常解析。撤回配置时持同一组锁，只移除该项目新增的默认项，再重启并检查已加载配置与现有读取。若需回切制品，恢复上一发行和对应默认配置，保留实时 SQLite。已入账请求继续沿原号和冻结库对账。
 
+**2026-12-03 发布回执（北京时间）。** 11:37:36 Vultr 切至 `69d140b`。11:38:06 凡人原身份通过公网提交标注为发布验证的 P023 双候选请求，省略 `bank_ids`，关闭采用追收。服务按凡人项目 ID 只查 `fanren-work`。决定 `af4156e2-64a8-4d0a-af66-379db645dddf` 可按原号读回，送模 34 片、5,115 字符，模型调用一次，建议定点返工。新增自然登记、反馈、音频作业均为 0。固定旧样本另行复算，从 29 片、6,000 字符筛至 23 片、2,844 字符。自然任务中召回是否改变负责人选择，仍待合格样本。[服务端发布提交](https://github.com/CF-FE/decision-service/commit/69d140bac0e27afe6cd405909a470b74e1db66b1)
+
+11:40:31 mac-work 原登记入口切至 `3315036`，实装入口的 13 项隔离回归通过，核实新请求省略库名，旧请求按冻结内容恢复。复核了五笔 P023 原登记的宿主检查点。回退点为云端 `9f62a65`、Mac `b2bad47`。win-work 新登记入口保留 Todo。[凡人发布 PR #40](https://github.com/CF-FE/fanren-work/pull/40)
+
 ### 凡人入口、原卡及反馈恢复
 
 原 `fanren-work` 项目是 `be3d81b3-9bbd-4b58-98f6-6180911cea96`，负责人 Agent 是 `24b84d8a-54b6-4a42-8bf1-221ee61930cd`。规则 [PR #26](https://github.com/CF-FE/fanren-work/pull/26) 固定到 `c5301933f168c604570284dc9d6bbde2f4872632`。Mac 的实际入口是 `~/.config/decision-service/fanren-cover/run`，v2 wheel 使用 `1b8fc4b` 制品；[仓库 Skill 的维护与预览](../../skill/decision-service/SKILL.md) 说明运行条件。12 月 1 日 23:47:16 的正式绑定已经验证 `cover.internal_review` 离线预览返回 `needs_evidence`、没有生产 checkpoint 或写入。真实登记由原身份沿自然新卡完成。静态登记资格已在后续发布切换到原生负责人派生。
