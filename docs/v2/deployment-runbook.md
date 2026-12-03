@@ -57,6 +57,14 @@
 - **两种插件。** 原本地 `decision-service@cf-fe-decision-local` 已升至 `0.1.4`，原云端 `Decision Service Cloud` 升至 `1.0.5`，原 App ID `asdk_app_6af145ddda7481918e29421acb333e2c`、云端 release `pluginrel_6b0ee11fa9308191bf36729d940a7810`。两端从 `1b8fc4b` 打包，Skill SHA-256 `a620eb1e957f45ae1f75f6dba0703bca55584bb621ecfd73e5c186a286e1cac2`。本地原 OAuth 新握手发现 12 工具，受管预览读回 3 项目、6 审计事项、0 到期反馈，旧 v1 和越权拒绝通过。公子已确认原云端连接刷新后可见 12 项。旧会话快照的 11 项只作发布前对照。[原云端插件](https://chatgpt.com/plugins/plugin_asdk_app_6af145ddda7481918e29421acb333e2c) · [插件安装手册](../plugin-installation.md)
 - **Multica 平台 Skill。** 工作区原 ID `bc3c9391-77a7-4010-86f9-9bf199c9c1f7`。顺序写 `SOURCE.json` 后 revision 2、正文后 revision 3，平台更新读回为 12 月 1 日 23:35:27。源指针、正文和摘要匹配 `1b8fc4b`。核 23 个原 Agent，11 个原挂载保持启用（在用 10、已归档 1），Mike 和凡人负责人的原生 Agent 接口均读回。实际新 Agent Run 的加载证据按运行现场另取。
 
+### 项目 bank 默认召回
+
+在 Vultr 的现行 `/etc/decision-service/config.json` 内按项目 ID 维护 `default_banks`。凡人启用时仅增加 `"be3d81b3-9bbd-4b58-98f6-6180911cea96": ["fanren-work"]`。同一映射用于 v1 决策和 v2 案例召回。省略 `bank_ids` 才使用默认项，显式空列表代表不查，v1 `recall=skip` 也不会发出召回。离线队列中新请求在服务首次受理时解析默认项，同号重放沿用首次冻结的库。服务继续检查项目权限和 bank 读权，v2 案例再检查会商权限及案例来源。配置默认项不会扩大身份权限或允许跨库查阅。
+
+用原有发布锁及 caller 配置锁保护修改，切换前备份现行配置和 SQLite，并隔离核验备份完整性。重启后读回实际运行制品和已加载配置，确认仅新增凡人默认项。用原身份、两个合法候选和独立标识 `deployment-verification-*` 调用 v1，省略 `bank_ids` 并设置 `expects_application=false`。读回复核只选择本项目 bank、过滤后的证据及模型结果。该请求作为发布验证独立留账，避开自然登记、反馈和业务作业。再对一笔曾无默认 bank 的旧请求按原标识重放，须返回同一决定和尝试。已冻结的库列表继续受现行读权约束，异文重放返回冲突。
+
+跨端回退先恢复 Mac 旧入口，再撤掉服务默认项。Mac 暂时不能恢复时，保留现有映射，以便已经排队且省略 bank 的新请求照常解析。撤回配置时持同一组锁，只移除该项目新增的默认项，再重启并检查已加载配置与现有读取。若需回切制品，恢复上一发行和对应默认配置，保留实时 SQLite。已入账请求继续沿原号和冻结库对账。
+
 ### 凡人入口、原卡及反馈恢复
 
 原 `fanren-work` 项目是 `be3d81b3-9bbd-4b58-98f6-6180911cea96`，负责人 Agent 是 `24b84d8a-54b6-4a42-8bf1-221ee61930cd`。规则 [PR #26](https://github.com/CF-FE/fanren-work/pull/26) 固定到 `c5301933f168c604570284dc9d6bbde2f4872632`。Mac 的实际入口是 `~/.config/decision-service/fanren-cover/run`，v2 wheel 使用 `1b8fc4b` 制品；[仓库 Skill 的维护与预览](../../skill/decision-service/SKILL.md) 说明运行条件。12 月 1 日 23:47:16 的正式绑定已经验证 `cover.internal_review` 离线预览返回 `needs_evidence`、没有生产 checkpoint 或写入。真实登记由原身份沿自然新卡完成。静态登记资格已在后续发布切换到原生负责人派生。

@@ -163,6 +163,55 @@ def test_scope_controls_defaults_and_keeps_reads_private(tmp_path):
     assert calls == [["a", "b"]]
 
 
+@pytest.mark.parametrize("original_banks", [[], ["a", "b"]])
+def test_replay_without_explicit_banks_preserves_original_resolution(tmp_path, original_banks):
+    cfg = config(tmp_path).model_copy(update={"default_banks": {"p": original_banks}})
+    body = workflow(recall="auto")
+
+    def recall(_, banks, _settings):
+        assert banks == original_banks
+        return {"evidence": [], "banks": [
+            {"bank_id": bank, "status": "empty", "reason_code": None} for bank in banks
+        ]}
+
+    original = evaluate(create_app(cfg, retrieve=recall, decide=provider_choice), body)
+
+    def unexpected(*_):
+        pytest.fail("replay contacted a provider")
+
+    changed = cfg.model_copy(update={"default_banks": {"p": ["d"]}})
+    restarted = create_app(changed, retrieve=unexpected, decide=unexpected)
+    assert evaluate(restarted, body) == original
+    assert evaluate(restarted, {**body, "bank_ids": None}) == original
+    assert evaluate(restarted, {**body, "question": "A different choice"}, 409)["error"]["code"] == "input_conflict"
+    assert evaluate(restarted, {**body, "bank_ids": original_banks}, 409)["error"]["code"] == "input_conflict"
+    assert evaluate(restarted, {**body, "request_id": "fresh"}, 403)["error"]["code"] == "forbidden_scope"
+
+
+def test_evaluate_replay_checks_current_read_scope_and_preserves_explicit_selection(tmp_path):
+    cfg = config(tmp_path)
+    body = workflow(recall="auto", bank_ids=["a"])
+
+    def recall(_, banks, _settings):
+        assert banks == ["a"]
+        return {"evidence": [], "banks": [{"bank_id": "a", "status": "empty", "reason_code": None}]}
+
+    original = evaluate(create_app(cfg, retrieve=recall, decide=provider_choice), body)
+
+    def unexpected(*_):
+        pytest.fail("replay contacted a provider")
+
+    changed = cfg.model_copy(update={"default_banks": {"p": ["b"]}})
+    restarted = create_app(changed, retrieve=unexpected, decide=unexpected)
+    assert evaluate(restarted, body) == original
+    omitted = {key: value for key, value in body.items() if key != "bank_ids"}
+    assert evaluate(restarted, omitted, 409)["error"]["code"] == "input_conflict"
+    revoked = changed.model_copy(update={"service_bank_ids": ["b"]})
+    denied = create_app(revoked, retrieve=unexpected, decide=unexpected)
+    assert evaluate(denied, omitted, 404)["error"]["code"] == "not_found"
+    assert request(denied, "GET", f'/v1/decisions/{original["decision_id"]}').status_code == 404
+
+
 def test_concurrent_replay_does_not_start_a_second_provider_attempt(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event

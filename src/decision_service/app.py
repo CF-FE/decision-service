@@ -122,27 +122,14 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
     def evaluate(body: Evaluate, caller: Annotated[Caller, Depends(authenticate)]):
         if body.project_id is not None and body.project_id not in caller.project_ids:
             raise APIError("forbidden_scope")
-        bank_ids = body.bank_ids
-        if bank_ids is None:
-            bank_ids = settings.default_banks.get(body.project_id, []) if body.recall == "auto" else []
-        if not set(bank_ids) <= service_banks.intersection(caller.bank_ids):
+        allowed_banks = service_banks.intersection(caller.bank_ids)
+        if body.bank_ids is not None and not set(body.bank_ids) <= allowed_banks:
             raise APIError("forbidden_scope")
 
         request = body.model_dump(exclude_unset=True)
         request["recall"] = body.recall
         request["expects_application"] = body.expects_application
         request["request_id"] = body.request_id or str(uuid4())
-        request["bank_ids"] = list(bank_ids)
-        frozen = {"request": request, "preset": PRESETS.get(body.preset), "bank_ids": list(bank_ids)}
-        if body.bank_ids is not None:
-            # Preserve whether the caller explicitly selected the banks.
-            frozen["explicit_bank_ids"] = body.bank_ids
-        try:
-            frozen_json = canonical(frozen)
-            input_digest = digest(frozen)
-            candidate_digest = digest(request["choices"]) if body.choices is not None else None
-        except (ValueError, UnicodeError):
-            raise APIError("invalid_request") from None
         refs = {"request_id": request["request_id"], "decision_id": str(uuid4())}
         decision_id = refs["decision_id"]
         attempt = {
@@ -154,28 +141,49 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
             "status": "not_invoked", "provider": None, "model_type": None, "model": None,
             "reasoning_effort": None, "configuration_status": "unconfirmed", "effort_status": "unconfirmed",
         }
-        record = {
-            "schema_version": 1, **refs, "status": "processing", "disposition": None,
-            "answer": None, "candidate_id": None, "parameters": None,
-            "project_id": body.project_id, "subject_ref": body.subject_ref, "snapshot": body.snapshot,
-            "input_digest": input_digest, "candidate_digest": candidate_digest,
-            "evidence_refs": [f"decision://{decision_id}"],
-            "retrieval": {"evidence": [], "banks": [], "status": "pending", "reason_code": None},
-            "decision_model": {**no_model, "status": "unconfirmed"},
-            "attempts": [attempt], "reason_codes": [],
-        }
         with store.transaction(write=True) as conn:
             prior = conn.execute("SELECT * FROM decisions WHERE scope = ? AND request_id = ?",
                                  (caller.caller_scope, request["request_id"])).fetchone()
+            if prior is not None and not can_read(prior, caller):
+                raise APIError("not_found")
+
+            bank_ids = body.bank_ids
+            if bank_ids is None:
+                # A project's defaults may have changed since this request was first frozen.
+                if prior is not None:
+                    bank_ids = json.loads(prior["frozen"])["bank_ids"]
+                else:
+                    bank_ids = settings.default_banks.get(body.project_id, []) if body.recall == "auto" else []
+                if not set(bank_ids) <= allowed_banks:
+                    raise APIError("forbidden_scope")
+            request["bank_ids"] = list(bank_ids)
+            frozen = {"request": request, "preset": PRESETS.get(body.preset), "bank_ids": list(bank_ids)}
+            if body.bank_ids is not None:
+                frozen["explicit_bank_ids"] = body.bank_ids
+            try:
+                frozen_json = canonical(frozen)
+                input_digest = digest(frozen)
+                candidate_digest = digest(request["choices"]) if body.choices is not None else None
+            except (ValueError, UnicodeError):
+                raise APIError("invalid_request") from None
+
             if prior is not None:
-                if not can_read(prior, caller):
-                    raise APIError("not_found")
                 prior_refs = {**refs, "decision_id": prior["id"]}
                 if prior["input_digest"] != input_digest:
                     raise APIError("input_conflict", **prior_refs)
                 if prior["status"] == "processing":
                     raise APIError("request_in_progress", **prior_refs)
                 return json.loads(prior["record"])
+            record = {
+                "schema_version": 1, **refs, "status": "processing", "disposition": None,
+                "answer": None, "candidate_id": None, "parameters": None,
+                "project_id": body.project_id, "subject_ref": body.subject_ref, "snapshot": body.snapshot,
+                "input_digest": input_digest, "candidate_digest": candidate_digest,
+                "evidence_refs": [f"decision://{decision_id}"],
+                "retrieval": {"evidence": [], "banks": [], "status": "pending", "reason_code": None},
+                "decision_model": {**no_model, "status": "unconfirmed"},
+                "attempts": [attempt], "reason_codes": [],
+            }
             conn.execute("""
                 INSERT INTO decisions (id, scope, request_id, project_id, input_digest, frozen, status, record)
                 VALUES (?, ?, ?, ?, ?, ?, 'processing', ?)
