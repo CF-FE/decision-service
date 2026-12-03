@@ -211,6 +211,107 @@ def test_recall_parallel_limit_and_deadline_preserve_other_banks(mock_http, sett
     ]
 
 
+def test_recall_deduplicates_wrapped_hits_before_budget_without_losing_distinct_sources(mock_http, settings):
+    original = "同词同声线，R3 复测为 80.24%。"
+    wrapped = f"{original} | When: 2026-12-02 | Involving: 审核员 | 提供标准化的语速核验流程"
+    other_source = f"{original} | When: 2026-12-02 | Involving: 独立审核员"
+    other_date = f"{original} | When: 2026-12-01 | Involving: 审核员"
+    revision = "同词同声线，R4 复测为 75.42%。"
+    contradictory = "同词同声线，R3 复测未达 80.24%。"
+    correction = f"{original} | When: 2026-12-02 | 保证下一步可用的前提是第二片尚未核听"
+    evidence_after_duplicates = "复查确认第二段拖尾超出目标。"
+    expected = [wrapped, other_source, other_date, revision, contradictory, correction, evidence_after_duplicates]
+    settings["evidence_max_chars"] = sum(map(len, expected))
+
+    def upstream(_request):
+        return httpx.Response(200, json={"results": [
+            {"id": "mirror", "text": original},
+            {"id": "source", "document_id": "case", "text": wrapped},
+            {"id": "exact-duplicate", "document_id": "case", "text": wrapped},
+            {"id": "separate-source", "document_id": "independent-case", "text": other_source},
+            {"id": "separate-date", "document_id": "case", "text": other_date},
+            {"id": "revised", "document_id": "case", "text": revision},
+            {"id": "counterexample", "document_id": "case", "text": contradictory},
+            {"id": "correction", "document_id": "case", "text": correction},
+            {"id": "later-ranked", "document_id": "another-case", "text": evidence_after_duplicates},
+        ]})
+
+    mock_http(upstream)
+    result = providers.retrieve_evidence(CHOICE, ["first"], settings)
+    assert [item["text"] for item in result["evidence"]] == expected
+    assert [item["memory_id"] for item in result["evidence"]] == [
+        "source", "separate-source", "separate-date", "revised", "counterexample", "correction", "later-ranked",
+    ]
+
+
+def test_recall_prefers_documented_mirror_for_overlapping_events_but_retains_disjoint_events(mock_http, settings):
+    text = "同词同声线，低于90%只停该轮。"
+
+    def event(memory_id, start, end, mentioned, document=None):
+        return {"id": memory_id, "document_id": document, "text": text,
+                "occurred_start": start, "occurred_end": end, "mentioned_at": mentioned}
+
+    hits = [
+        event("mirror", "2026-11-29T00:00:00.050Z", "2026-11-29T00:00:00.100Z", "2026-12-01T21:08:43Z"),
+        event("source", "2026-11-29T00:00:00.100Z", "2026-11-29T00:00:00.100Z", "2026-11-29T06:30:25Z", "report"),
+        event("same-day", "2026-11-29T00:01:00Z", "2026-11-29T00:01:05Z", "2026-12-01T21:08:43Z"),
+        event("other-day", "2026-11-30T00:00:00Z", "2026-11-30T00:00:01Z", "2026-12-01T21:08:43Z"),
+    ]
+    mock_http(lambda _request: httpx.Response(200, json={"results": hits}))
+    result = providers.retrieve_evidence(CHOICE, ["first"], {**settings, "evidence_max_chars": 1000})
+    assert [(item["memory_id"], item["occurred_start"]) for item in result["evidence"]] == [
+        (item["id"], item["occurred_start"]) for item in hits[1:]
+    ]
+
+
+@pytest.mark.parametrize(("scene", "bank", "filtered"), [
+    ("audio.targeted-rework", "fanren-work", True),
+    ("cover.internal_review", "fanren-work", False),
+    (None, "fanren-work", False),
+    ("audio.targeted-rework", "other-work", True),
+])
+def test_targeted_rework_keeps_audio_facts_for_each_resolved_bank(mock_http, settings, scene, bank, filtered):
+    hits = [
+        {"id": "cover", "document_id": "old-cover", "text": "封面尺寸已核验，交付只复核受影响文件。"},
+        {"id": "handoff", "text": "离线 Skill 交付和接手回执齐全。有 WAV 不等于业务验收。"},
+        {"id": "purpose", "text": "制品交付仅覆盖字幕。 | 保证语速符合合同标准"},
+        {"id": "cover-brief", "document_id": "old-delivery-and-cover", "text": "内容改动只复核受影响文件。"},
+        {"id": "match", "document_id": "p023", "text": "第二轮结果促使第三轮只给偏慢的第二段一次额度，首段按冻结摘要复用。"},
+        {"id": "mixed", "text": "封面走原流程；第二片已核听，实测字速为 89.18%，本版未采用。"},
+        {"id": "listening-mixed", "text": "仅放行两个首件源槽用于同轨续制，人耳终听、原词及邻句衔接未验。"},
+        {"id": "speech-rate", "text": "The second take measured 2.29 words per second, below target."},
+        {"id": "elapsed", "document_id": "batch-delivery", "text": "第二段从 6.20 秒延长到 6.72 秒，保留第一段，只查 4.83–5.70 秒。"},
+        {"id": "splice", "document_id": "batch-delivery", "text": "The splice clicks at 4.83 s; keep the first segment."},
+        {"id": "rms", "document_id": "batch-delivery", "text": "按 10 ms RMS 窗取首末活动窗，为固定合同基准的 100.75%。"},
+        {"id": "unclear", "text": "同版保留，只有第二槽有回执，详情等负责人继续确认。"},
+    ]
+    mock_http(lambda _request: httpx.Response(200, json={"results": hits}))
+    request = {**CHOICE, "question": "audio.targeted-rework", "context": {"scene": scene}}
+    result = providers.retrieve_evidence(request, [bank], {**settings, "evidence_max_chars": 1000})
+    expected = hits[4:] if filtered else hits
+    assert result["banks"] == [{"bank_id": bank, "status": "ok", "reason_code": None}]
+    assert [item["memory_id"] for item in result["evidence"]] == [item["id"] for item in expected]
+
+
+def test_targeted_rework_reports_empty_if_only_unrelated_hits_and_retains_other_banks(mock_http, settings):
+    def upstream(request):
+        bank = request.url.path.split("/")[4]
+        text = "封面及交付已核验。" if bank == "fanren-work" else "已核听"
+        return httpx.Response(200, json={"results": [{"text": text}]})
+
+    mock_http(upstream)
+    result = providers.retrieve_evidence(
+        {**CHOICE, "context": {"scene": "audio.targeted-rework"}}, ["fanren-work", "other-work"], settings,
+    )
+    assert result == {
+        "evidence": [{"bank_id": "other-work", "document_id": None, "memory_id": None, "text": "已核听"}],
+        "banks": [
+            {"bank_id": "fanren-work", "status": "empty", "reason_code": None},
+            {"bank_id": "other-work", "status": "ok", "reason_code": None},
+        ],
+    }
+
+
 def test_recall_without_authorized_banks_or_with_skip_never_connects(mock_http, settings):
     def unexpected_request(_request):
         pytest.fail("Recall contacted the upstream")

@@ -3,9 +3,74 @@
 import asyncio
 from itertools import zip_longest
 import json
+import re
 from urllib.parse import quote
 
 import httpx
+
+
+_RECALL_DATES = ("occurred_start", "occurred_end", "mentioned_at")
+_EXTRACTION_QUALIFIERS = frozenset({"When", "Where", "Involving"})
+_EXTRACTION_PURPOSE = re.compile(
+    r"(?:提供标准化的|保证|避免错误)[^。；|\d]{2,35}|[^。；|\d]{2,30}流程规范"
+)
+_PURPOSE_FACT_MARKERS = re.compile(
+    r"未|已|不(?:能|可|应|采用|复用|通过)|仅|改为|退回|例外|第[一二三四五六七八九十]"
+)
+_AUDIO_REWORK_FACT = re.compile(
+    r"语速|字速|声线|话轮|原音|核听|听审|送听|终听|听感|声纹|试音|保音高|拖尾|重录|定点补录|分句补样|"
+    r"偏慢的第[一二三四五六七八九十\d]+[段片]|\b(?:speech rate|words per second|voice timbre)\b",
+    re.IGNORECASE,
+)
+
+
+def _recall_text_key(text):
+    """Distinguish the observation from the Hindsight extraction suffix."""
+    parts = " ".join(text.split()).split(" | ")
+    if (len(parts) > 1 and _EXTRACTION_PURPOSE.fullmatch(parts[-1])
+            and not _PURPOSE_FACT_MARKERS.search(parts[-1])):
+        parts.pop()
+    qualifiers = {}
+    while len(parts) > 1:
+        name, separator, value = parts[-1].partition(": ")
+        if not separator or not value or name not in _EXTRACTION_QUALIFIERS or name in qualifiers:
+            break
+        qualifiers[name] = value
+        parts.pop()
+    return " | ".join(parts), qualifiers
+
+
+def _select_bank_fragments(hits, bank_id, scene):
+    """Remove mirrored observations while preserving source and event distinctions."""
+    require_audio_fact = scene == "audio.targeted-rework"
+    fragments = []
+    positions_by_text = {}
+    for hit in hits:
+        text = hit["text"]
+        statement, qualifiers = _recall_text_key(text)
+        if not statement or (require_audio_fact and not _AUDIO_REWORK_FACT.search(statement)):
+            continue
+        dates = {field: hit[field] for field in _RECALL_DATES
+                 if isinstance(hit.get(field), str) and hit[field].strip()}
+        fragment = {"bank_id": bank_id, "document_id": hit.get("document_id"),
+                    "memory_id": hit.get("id"), "text": text, **dates}
+        distinctions = {**qualifiers, **dates}
+        if fragment["document_id"]:
+            distinctions["document_id"] = fragment["document_id"]
+        positions = positions_by_text.setdefault(statement, {})
+        for index, known in positions.items():
+            if any(distinctions[name] != known[name] for name in distinctions.keys() & known.keys()):
+                continue
+            # Keep provider order but prefer the same statement's citable source.
+            prior = fragments[index]
+            if fragment["document_id"] and not prior["document_id"]:
+                fragments[index] = fragment
+            positions[index] = {**known, **distinctions}
+            break
+        else:
+            positions[len(fragments)] = distinctions
+            fragments.append(fragment)
+    return fragments
 
 
 async def _post_json(client, path, body, provider, deadline):
@@ -193,21 +258,7 @@ def retrieve_evidence(request, bank_ids, settings):
             banks.append({"bank_id": bank_id, "status": "failed", "reason_code": reason})
             continue
 
-        fragments = [
-            {
-                "bank_id": bank_id,
-                "document_id": hit.get("document_id"),
-                "memory_id": hit.get("id"),
-                "text": hit["text"],
-                **{
-                    field: hit[field]
-                    for field in ("occurred_start", "occurred_end", "mentioned_at")
-                    if isinstance(hit.get(field), str) and hit[field].strip()
-                },
-            }
-            for hit in hits
-            if hit["text"].strip()
-        ]
+        fragments = _select_bank_fragments(hits, bank_id, request.get("context", {}).get("scene"))
         hits_by_bank.append(fragments)
         banks.append({
             "bank_id": bank_id,
