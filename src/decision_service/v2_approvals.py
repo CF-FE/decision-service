@@ -1,0 +1,300 @@
+"""Persist project-scoped approval requests and attested private replies."""
+
+import json
+import re
+from datetime import datetime, timezone
+from typing import Annotated, Literal
+
+import httpx
+from fastapi import Depends, Response
+from pydantic import StringConstraints, field_validator
+
+from .errors import APIError
+from .models import NativeMulticaID, StrictModel
+from .settings import Caller
+
+RequestID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")]
+Scope = Annotated[str, StringConstraints(min_length=1, max_length=8192, pattern=r"\S")]
+Reference = Annotated[str, StringConstraints(min_length=1, max_length=2048)]
+Decision = Literal["approved", "declined"]
+UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+ISSUE_LINK = re.compile(
+    rf"(?P<issue>{UUID_PATTERN}|[A-Za-z][A-Za-z0-9_-]{{0,63}}-[0-9]{{1,18}})"
+    rf"(?:#comment-(?P<comment>{UUID_PATTERN}))?"
+)
+APPROVAL_PERMISSIONS = {"approval_open", "approval_attest", "approval_read"}
+APPROVAL_FIELDS = {"project_id", "request_id", "issue_ref", "scope", "decision", "approver_id", "reply_ref"}
+
+
+class OpenApproval(StrictModel):
+    request_id: RequestID
+    issue_ref: Reference
+    scope: Scope
+
+    @field_validator("issue_ref")
+    @classmethod
+    def valid_reference(cls, value):
+        return reference(value)
+
+
+class ApprovalReply(StrictModel):
+    decision: Decision
+    approver_id: Reference
+    reply_ref: Reference
+
+    @field_validator("approver_id", "reply_ref")
+    @classmethod
+    def valid_reference(cls, value):
+        return reference(value)
+
+
+class LookupInput(StrictModel):
+    project_id: NativeMulticaID
+    request_id: RequestID
+
+
+class OpenInput(OpenApproval):
+    project_id: NativeMulticaID
+
+
+class ReplyInput(ApprovalReply, LookupInput):
+    pass
+
+
+def reference(value):
+    if value != value.strip() or not value or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError("provide a nonempty reference without surrounding whitespace or control characters")
+    return value
+
+
+def invalid_fields(errors):
+    fields = []
+    for item in errors:
+        location = item["loc"]
+        field = location[-1] if location and location[-1] in APPROVAL_FIELDS else "body"
+        if field not in fields:
+            fields.append(field)
+    return {"fields": fields}
+
+
+def _native_get(client, path, **params):
+    try:
+        with client.stream("GET", path, params=params) as response:
+            if response.status_code in (403, 404):
+                raise APIError("forbidden_scope", field="issue_ref")
+            response.raise_for_status()
+            data = bytearray()
+            for chunk in response.iter_bytes():
+                data.extend(chunk)
+                if len(data) > 2 * 1024 * 1024:
+                    raise APIError("unavailable", field="issue_ref")
+            return json.loads(data), "X-Comments-Truncated" in response.headers
+    except (httpx.HTTPError, ValueError, RecursionError):
+        raise APIError("unavailable", field="issue_ref") from None
+
+
+def _verify_issue(policy, project_id, issue_ref, timeout, *, expected_issue_id=None):
+    prefix = f"{str(policy.web_origin).rstrip('/')}/{policy.workspace_slug}/issues/"
+    match = ISSUE_LINK.fullmatch(issue_ref.removeprefix(prefix)) if issue_ref.startswith(prefix) else None
+    if match is None:
+        raise APIError("forbidden_scope", field="issue_ref")
+    issue, comment = match.group("issue", "comment")
+    try:
+        token = policy.token_file.read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"[!-~]+", token):
+            raise ValueError("invalid native credential")
+    except (OSError, ValueError):
+        raise APIError("unavailable", field="issue_ref") from None
+
+    private_http = policy.private_http
+    transport = httpx.HTTPTransport(local_address=str(private_http.source_ip),
+                                    trust_env=False) if private_http else None
+    with httpx.Client(base_url=str(policy.api_origin), trust_env=False, follow_redirects=False, transport=transport,
+                      timeout=timeout, headers={"Authorization": f"Bearer {token}",
+                                                "X-Workspace-ID": policy.workspace_id}) as client:
+        if private_http is not None:
+            identity, _ = _native_get(client, "/api/me")
+            if not isinstance(identity, dict) or identity.get("id") != private_http.expected_user_id:
+                raise APIError("unavailable", field="issue_ref")
+        issue_id = expected_issue_id
+        if issue_id is None and re.fullmatch(UUID_PATTERN, issue):
+            issue_id = issue
+        if issue_id is None:
+            result, _ = _native_get(client, "/api/issues/search", q=issue, project_id=project_id,
+                                    include_closed="true", limit=50)
+            rows = result.get("issues") if isinstance(result, dict) else None
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise APIError("unavailable", field="issue_ref")
+            matches = [row.get("id") for row in rows if row.get("identifier") == issue
+                       and row.get("workspace_id") == policy.workspace_id and row.get("project_id") == project_id]
+            if len(matches) != 1 or not isinstance(matches[0], str) or not re.fullmatch(UUID_PATTERN, matches[0]):
+                raise APIError("forbidden_scope", field="issue_ref")
+            issue_id = matches[0]
+        detail, _ = _native_get(client, f"/api/issues/{issue_id}")
+        if (not isinstance(detail, dict) or detail.get("id") != issue_id
+                or detail.get("workspace_id") != policy.workspace_id or detail.get("project_id") != project_id
+                or (issue != issue_id and issue != detail.get("identifier"))):
+            raise APIError("forbidden_scope", field="issue_ref")
+        if comment is not None:
+            rows, truncated = _native_get(client, f"/api/issues/{issue_id}/comments", thread=comment, summary="true")
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise APIError("unavailable", field="issue_ref")
+            matches = [row for row in rows if row.get("id") == comment and row.get("issue_id") == issue_id]
+            if not matches and truncated:
+                raise APIError("unavailable", field="issue_ref")
+            if len(matches) != 1 or matches[0].get("deleted_at") is not None:
+                raise APIError("forbidden_scope", field="issue_ref")
+        return issue_id
+
+
+def _receipt(row, *, pending=False):
+    result = {key: row[key] for key in ("project_id", "request_id", "issue_ref", "scope", "opened_at", "opened_by")}
+    result["status"] = "pending"
+    if not pending and row["decision"] is not None:
+        result.update({key: row[key] for key in ("decision", "approver_id", "reply_ref", "attested_by", "attested_at")})
+        result["status"] = row["decision"]
+    return result
+
+
+class Approvals:
+    def __init__(self, store, settings):
+        self.store = store
+        self.settings = settings
+        self.policies = settings.approval_projects
+        self.timeout = settings.timeout_seconds
+        with store.transaction(write=True) as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS v2_approval_requests (
+                request_id TEXT PRIMARY KEY NOT NULL,
+                project_id TEXT NOT NULL,
+                issue_ref TEXT NOT NULL,
+                issue_id TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                opened_by TEXT NOT NULL,
+                opened_at TEXT NOT NULL,
+                decision TEXT CHECK (decision IN ('approved', 'declined')),
+                approver_id TEXT,
+                reply_ref TEXT UNIQUE,
+                attested_by TEXT,
+                attested_at TEXT
+            )""")
+
+    def available_permissions(self, caller):
+        return self._permissions(caller, self.policies.keys() | caller.v2_grants.keys())
+
+    def _permissions(self, caller, project_ids):
+        configured_projects = self.policies.keys() & project_ids
+        registrations = self.settings.workspace_registration_projects(caller) if configured_projects else {}
+        audit_directory = {}
+        if configured_projects and (self.settings.workspace_audit_actor(caller)
+                                    or self.settings.workspace_override_actor(caller)):
+            audit_directory = self.settings.audit_directory() or {}
+
+        permissions = set()
+        for project_id in project_ids:
+            grants = set(caller.v2_grants.get(project_id, ())) if project_id in caller.project_ids else set()
+            if "approval_read" in grants:
+                permissions.add("approval_read")
+            policy = self.policies.get(project_id)
+            if policy is None:
+                continue
+            can_register = "register" in grants or project_id in registrations
+            if (can_register or grants & {"read", "audit"}
+                    or self.settings.workspace_audit_granted(caller, project_id, directory=audit_directory)):
+                permissions.add("approval_read")
+            if policy.write_enabled:
+                if "approval_open" in grants or can_register:
+                    permissions.add("approval_open")
+                if policy.approver_ids and "approval_attest" in grants:
+                    permissions.add("approval_attest")
+        return permissions
+
+    def _write_policy(self, caller, project_id, permission):
+        if permission not in self._permissions(caller, {project_id}):
+            raise APIError("forbidden_scope")
+        return self.policies[project_id]
+
+    def open(self, caller, project_id, *, request_id, issue_ref, scope):
+        policy = self._write_policy(caller, project_id, "approval_open")
+
+        def original(conn):
+            row = conn.execute("SELECT * FROM v2_approval_requests WHERE request_id=?", (request_id,)).fetchone()
+            if row is not None and (row["project_id"], row["issue_ref"], row["scope"]) != (project_id, issue_ref, scope):
+                raise APIError("input_conflict", field="request_id")
+            return row
+
+        with self.store.transaction() as conn:
+            if (row := original(conn)) is not None:
+                return _receipt(row, pending=True)
+        issue_id = _verify_issue(policy, project_id, issue_ref, self.timeout)
+        with self.store.transaction(write=True) as conn:
+            conn.execute("""INSERT INTO v2_approval_requests
+                (request_id, project_id, issue_ref, issue_id, scope, opened_by, opened_at)
+                VALUES (?,?,?,?,?,?,?) ON CONFLICT(request_id) DO NOTHING""",
+                (request_id, project_id, issue_ref, issue_id, scope, caller.caller_scope,
+                 datetime.now(timezone.utc).isoformat()))
+            row = original(conn)
+            if row["issue_id"] != issue_id:
+                raise APIError("input_conflict", field="issue_ref")
+            return _receipt(row, pending=True)
+
+    @staticmethod
+    def _find(conn, project_id, request_id):
+        row = conn.execute("SELECT * FROM v2_approval_requests WHERE request_id=? AND project_id=?",
+                           (request_id, project_id)).fetchone()
+        if row is None:
+            raise APIError("not_found", field="request_id")
+        return row
+
+    def get(self, caller, project_id, request_id):
+        if "approval_read" not in self._permissions(caller, {project_id}):
+            raise APIError("forbidden_scope")
+        with self.store.transaction() as conn:
+            return _receipt(self._find(conn, project_id, request_id))
+
+    def record_reply(self, caller, project_id, request_id, *, decision, approver_id, reply_ref):
+        policy = self._write_policy(caller, project_id, "approval_attest")
+        if approver_id not in policy.approver_ids:
+            raise APIError("forbidden_scope", field="approver_id")
+
+        def original(conn):
+            row = self._find(conn, project_id, request_id)
+            if row["decision"] is not None:
+                if (row["decision"], row["approver_id"], row["reply_ref"]) != (decision, approver_id, reply_ref):
+                    raise APIError("input_conflict", field="request_id")
+            elif conn.execute("SELECT 1 FROM v2_approval_requests WHERE reply_ref=?", (reply_ref,)).fetchone():
+                raise APIError("input_conflict", field="reply_ref")
+            return row
+
+        with self.store.transaction() as conn:
+            row = original(conn)
+            if row["decision"] is not None:
+                return _receipt(row)
+        _verify_issue(policy, project_id, row["issue_ref"], self.timeout, expected_issue_id=row["issue_id"])
+        with self.store.transaction(write=True) as conn:
+            row = original(conn)
+            if row["decision"] is None:
+                conn.execute("""UPDATE v2_approval_requests
+                    SET decision=?, approver_id=?, reply_ref=?, attested_by=?, attested_at=?
+                    WHERE request_id=? AND project_id=?""",
+                    (decision, approver_id, reply_ref, caller.caller_scope, datetime.now(timezone.utc).isoformat(),
+                     request_id, project_id))
+                row = self._find(conn, project_id, request_id)
+            return _receipt(row)
+
+    def mount(self, app, authenticate):
+        base = "/v2/projects/{project_id}/approvals"
+
+        @app.post(base, name="v2_approval_open")
+        def open_approval(project_id: NativeMulticaID, body: OpenApproval, caller: Caller = Depends(authenticate)):
+            return self.open(caller, project_id, **body.model_dump())
+
+        @app.get(base + "/{request_id}", name="v2_approval_get")
+        def get_approval(project_id: NativeMulticaID, request_id: RequestID, response: Response,
+                         caller: Caller = Depends(authenticate)):
+            response.headers["Cache-Control"] = "no-store"
+            return self.get(caller, project_id, request_id)
+
+        @app.post(base + "/{request_id}/reply", name="v2_approval_reply")
+        def record_approval_reply(project_id: NativeMulticaID, request_id: RequestID, body: ApprovalReply,
+                                  caller: Caller = Depends(authenticate)):
+            return self.record_reply(caller, project_id, request_id, **body.model_dump())

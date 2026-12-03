@@ -1,15 +1,19 @@
 import json
+from ipaddress import IPv4Address, IPv4Network
 import os
 import re
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import AnyHttpUrl, AwareDatetime, BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, StringConstraints, field_validator, model_validator
+from pydantic import AnyHttpUrl, AwareDatetime, BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, StrictBool, StringConstraints, field_validator, model_validator
 
 from .workspace_directory import load_appointments, load_directory, project_uuid
 
 Name = Annotated[str, StringConstraints(min_length=1, strip_whitespace=False, pattern=r"\S")]
-V2Permission = Literal["register", "read", "review", "audit", "curate"]
+V2Permission = Literal[
+    "register", "read", "review", "audit", "curate",
+    "approval_open", "approval_attest", "approval_read",
+]
 
 
 class Caller(BaseModel):
@@ -157,6 +161,62 @@ class ManagedPollSettings(BaseModel):
         return self
 
 
+_PRIVATE_APPROVAL_NETWORKS = tuple(IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+class ApprovalPrivateHTTP(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_ip: IPv4Address
+    expected_user_id: str
+
+    _reader_uuid = field_validator("expected_user_id")(project_uuid)
+
+
+class ApprovalProjectSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    web_origin: AnyHttpUrl
+    api_origin: AnyHttpUrl
+    workspace_id: str
+    workspace_slug: Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")]
+    token_file: Path
+    approver_ids: list[Name] = Field(default_factory=list)
+    write_enabled: StrictBool = False
+    private_http: ApprovalPrivateHTTP | None = None
+
+    _workspace_uuid = field_validator("workspace_id")(project_uuid)
+
+    @field_validator("web_origin", "api_origin")
+    @classmethod
+    def origin_only(cls, url: AnyHttpUrl) -> AnyHttpUrl:
+        if url.username or url.password or url.query is not None or url.fragment is not None or url.path != "/":
+            raise ValueError("approval origins must contain only scheme, host, and optional port")
+        return url
+
+    @model_validator(mode="after")
+    def validate_native_access(self) -> Self:
+        remote_http = self.api_origin.scheme == "http" and self.api_origin.host not in {"127.0.0.1", "[::1]"}
+        if remote_http:
+            if self.private_http is None:
+                raise ValueError("approval API origin requires HTTPS, loopback, or pinned private HTTP")
+            try:
+                destination = IPv4Address(self.api_origin.host)
+            except ValueError:
+                raise ValueError("approval private HTTP requires a literal destination IPv4") from None
+            source = self.private_http.source_ip
+            if source == destination or any(
+                not any(address in network for network in _PRIVATE_APPROVAL_NETWORKS)
+                for address in (source, destination)
+            ):
+                raise ValueError("approval private HTTP requires distinct RFC1918 source and destination IPs")
+        elif self.private_http is not None:
+            raise ValueError("approval private HTTP settings require a remote HTTP origin")
+        if not self.token_file.is_absolute():
+            raise ValueError("approval token_file must be absolute")
+        return self
+
+
 def load_credentials(data, prefix, fields):
     for field in fields:
         env_key = prefix + field.upper()
@@ -179,6 +239,7 @@ class Settings(BaseModel):
     decision_outcome_project_reader: DecisionOutcomeProjectReader | None = None
     decision_outcome_report_attesters: tuple[DecisionOutcomeReportAttester, ...] = ()
     managed_poll: ManagedPollSettings = Field(default_factory=ManagedPollSettings)
+    approval_projects: dict[str, ApprovalProjectSettings] = Field(default_factory=dict)
     # Browser exchange credentials are separate from program and OAuth identities.
     v2_web_logins: dict[Name, Caller] = Field(default_factory=dict, repr=False)
     workspace_web_review: WorkspaceWebReviewSettings | None = None
@@ -201,6 +262,17 @@ class Settings(BaseModel):
     @model_validator(mode="after")
     def validate_v2_identities(self) -> Self:
         program_scopes = {c.caller_scope for c in self.callers.values()}
+        for project_id in self.approval_projects:
+            project_uuid(project_id)
+        approval_scopes = {caller.caller_scope for caller in self.callers.values()
+                           if any(permission.startswith("approval_")
+                                  for grants in caller.v2_grants.values() for permission in grants)}
+        if any(sum(c.caller_scope == scope for c in self.callers.values()) != 1
+               for scope in approval_scopes):
+            raise ValueError("approval access requires independent caller identities")
+        if self.github_oauth and any(list(self.github_oauth.principals.values()).count(scope) > 1
+                                    for scope in approval_scopes):
+            raise ValueError("approval access requires a distinct OAuth principal per caller")
         if self.callers.keys() & self.v2_web_logins.keys():
             raise ValueError("dedicated credentials required for web access")
         for token, caller in self.v2_web_logins.items():

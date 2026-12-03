@@ -24,6 +24,7 @@ from .oauth_storage import OAuthStorageFull
 from .settings import Caller, Settings
 from .storage import Store, canonical, digest
 from . import v2_web
+from .v2_approvals import Approvals, invalid_fields
 from .v2_audit import V2Audit
 from .v2_auth import ReviewSessions
 from .v2_cases import V2Cases
@@ -68,8 +69,11 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
         return error_response(exc.code, **exc.refs)
 
     @app.exception_handler(RequestValidationError)
-    async def invalid_request(_, exc):
+    async def invalid_request(request, exc):
         # FastAPI validation errors can include original body values.
+        route = request.scope.get("route")
+        if route and route.name.startswith("v2_approval_"):
+            return error_response("invalid_request", **invalid_fields(exc.errors()))
         return error_response("invalid_request")
 
     @app.exception_handler(HTTPException)
@@ -415,6 +419,17 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
 
     oauth = (DecisionOAuth(settings.github_oauth, settings.callers, settings.db_path.parent / "oauth")
              if settings.github_oauth else None)
+
+    async def authenticate_approval(authorization: Annotated[str | None, Header()] = None) -> Caller:
+        caller = caller_for_bearer(authorization)
+        if caller is not None:
+            return caller
+        if oauth is not None and authorization is not None:
+            return await oauth.authenticate(authorization)
+        raise APIError("unauthenticated")
+
+    approvals = Approvals(store, settings)
+    approvals.mount(app, authenticate_approval)
     outcomes = OutcomeInbox(settings, store, persist_feedback)
     outcomes.mount(app, authenticate)
     sessions = ReviewSessions(store, settings, caller_for_bearer)
@@ -431,7 +446,7 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
     polls.mount(app, sessions.authenticate)
     v2_web.mount(app)
     mcp = DecisionMCPEndpoint(settings, caller_for_bearer, evaluate, read_decision, record_feedback, oauth,
-                              ledger=ledger, audits=audits, polls=polls)
+                              ledger=ledger, audits=audits, polls=polls, approvals=approvals)
     app.router.routes.append(Route("/mcp", endpoint=mcp, methods=["GET", "POST", "DELETE"]))
     if oauth is not None:
         app.router.routes.extend(oauth.routes)

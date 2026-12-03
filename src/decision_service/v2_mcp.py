@@ -3,12 +3,13 @@
 from typing import Annotated, Literal
 
 from mcp.types import Tool, ToolAnnotations
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from .errors import APIError
 from .models import StrictModel
 from .settings import Name
 from .storage import canonical
+from .v2_approvals import APPROVAL_PERMISSIONS, LookupInput, OpenInput, ReplyInput, invalid_fields
 from .v2_audit_models import AuditAdvance, AuditOpen, Ref, Revision
 from .v2_ledger import RegistrationID
 from .v2_managed_poll import ManagedPoll, ManagedPollInput
@@ -69,9 +70,17 @@ class PollInput(ProjectInput):
 class V2Tools:
     """Keep tool discovery and dispatch attached to the same service methods."""
 
-    def __init__(self, ledger, audits, polls, settings):
+    def __init__(self, ledger, audits, polls, settings, *, approvals=None):
         self._tools = {}
         self.settings = settings
+        self.approvals = approvals
+        if approvals is not None:
+            self._add("open_approval_request", OpenInput, approvals.open, ("project_id",), {"approval_open"},
+                      "Freeze a project approval request before asking for a private reply.", write=True)
+            self._add("record_approval_reply", ReplyInput, approvals.record_reply, ("project_id", "request_id"),
+                      {"approval_attest"}, "Record an authorized witness's approval or decline.", write=True)
+            self._add("get_approval_request", LookupInput, approvals.get, ("project_id", "request_id"),
+                      {"approval_read"}, "Read the current project approval receipt by its original request ID.")
         if ledger is not None:
             self._add("list_v2_registrations", RegistrationListInput, ledger.list_registrations,
                       ("project_id",), {"read", "audit"},
@@ -137,7 +146,9 @@ class V2Tools:
         return name in self._tools
 
     def tools_for(self, caller):
-        grants = {grant for project in caller.v2_grants.values() for grant in project}
+        grants = {grant for project in caller.v2_grants.values() for grant in project} - APPROVAL_PERMISSIONS
+        if self.approvals is not None:
+            grants.update(self.approvals.available_permissions(caller))
         if self.settings.workspace_audit is not None:
             if self.settings.workspace_audit_actor(caller) or self.settings.workspace_override_actor(caller):
                 grants.update({"audit", "audit_projects"})
@@ -149,9 +160,12 @@ class V2Tools:
         return [tool for tool, _, _, _, allowed in self._tools.values() if allowed & grants]
 
     def call(self, name, caller, arguments):
-        _, model, method, positional, _ = self._tools[name]
+        _, model, method, positional, grants = self._tools[name]
         try:
             data = model.model_validate_json(canonical(arguments))
+        except ValidationError as exc:
+            fields = invalid_fields(exc.errors()) if grants & APPROVAL_PERMISSIONS else {}
+            raise APIError("invalid_request", **fields) from None
         except (ValueError, UnicodeError):
             raise APIError("invalid_request") from None
         if name == "run_v2_poll":
