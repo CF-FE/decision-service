@@ -284,6 +284,7 @@ def test_targeted_rework_keeps_audio_facts_for_each_resolved_bank(mock_http, set
         {"id": "splice", "document_id": "batch-delivery", "text": "The splice clicks at 4.83 s; keep the first segment."},
         {"id": "rms", "document_id": "batch-delivery", "text": "按 10 ms RMS 窗取首末活动窗，为固定合同基准的 100.75%。"},
         {"id": "unclear", "text": "同版保留，只有第二槽有回执，详情等负责人继续确认。"},
+        {"id": "mixed-unclear", "text": "封面另行处理；同版保留，只有第二槽有回执，详情等负责人继续确认。"},
     ]
     mock_http(lambda _request: httpx.Response(200, json={"results": hits}))
     request = {**CHOICE, "question": "audio.targeted-rework", "context": {"scene": scene}}

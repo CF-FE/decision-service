@@ -1,6 +1,7 @@
 """Read-only Hindsight recall and OpenAI Decisions adapters."""
 
 import asyncio
+from datetime import datetime
 from itertools import zip_longest
 import json
 import re
@@ -19,8 +20,21 @@ _PURPOSE_FACT_MARKERS = re.compile(
 )
 _AUDIO_REWORK_FACT = re.compile(
     r"语速|字速|声线|话轮|原音|核听|听审|送听|终听|听感|声纹|试音|保音高|拖尾|重录|定点补录|分句补样|"
-    r"偏慢的第[一二三四五六七八九十\d]+[段片]|\b(?:speech rate|words per second|voice timbre)\b",
+    r"第[一二三四五六七八九十\d]+[段片][^。；\n]{0,30}\d(?:\.\d+)?\s*秒|"
+    r"\b(?:speech rate|words per second|voice timbre|splice|RMS)\b",
     re.IGNORECASE,
+)
+_OTHER_RECALL_TOPIC = re.compile(
+    r"^(?:封面|(?:制品|附件)交付|cover (?:design|layout|dimensions?)\b)",
+    re.IGNORECASE,
+)
+_ADMIN_RECALL_NOTE = re.compile(
+    r"(?:离线|部署)\s*Skill|\b(?:offline (?:access|skill) package|prepared sub-segments without production evidence)\b",
+    re.IGNORECASE,
+)
+_OTHER_RECALL_DOCUMENT = re.compile(r"(?:^|[-_])(?:cover|delivery|handoff|deployment)(?:[-_]|$)")
+_GENERIC_DELIVERY_STATEMENT = re.compile(
+    r"^(?:交付|内容改动只复核受影响文件|(?:delivery|handoff|deployment)\b)", re.IGNORECASE,
 )
 
 
@@ -40,32 +54,62 @@ def _recall_text_key(text):
     return " | ".join(parts), qualifiers
 
 
+def _overlapping_recall_events(first, second):
+    try:
+        start, end = (datetime.fromisoformat(first[field]) for field in ("occurred_start", "occurred_end"))
+        other_start, other_end = (datetime.fromisoformat(second[field]) for field in ("occurred_start", "occurred_end"))
+    except (KeyError, ValueError):
+        return False
+    if any(point.utcoffset() is None for point in (start, end, other_start, other_end)):
+        return False
+    return max(start, other_start) <= min(end, other_end)
+
+
+def _unrelated_to_audio_rework(statement, document):
+    if _AUDIO_REWORK_FACT.search(statement):
+        return False
+    if _ADMIN_RECALL_NOTE.search(statement):
+        return True
+    other_document = document and _OTHER_RECALL_DOCUMENT.search(document)
+    clauses = [part.strip() for part in re.split(r"[。；;]", statement) if part.strip()]
+    return clauses and all(
+        _OTHER_RECALL_TOPIC.match(clause) or (other_document and _GENERIC_DELIVERY_STATEMENT.match(clause))
+        for clause in clauses
+    )
+
+
 def _select_bank_fragments(hits, bank_id, scene):
     """Remove mirrored observations while preserving source and event distinctions."""
-    require_audio_fact = scene == "audio.targeted-rework"
+    audio_rework = scene == "audio.targeted-rework"
     fragments = []
     positions_by_text = {}
     for hit in hits:
         text = hit["text"]
         statement, qualifiers = _recall_text_key(text)
-        if not statement or (require_audio_fact and not _AUDIO_REWORK_FACT.search(statement)):
+        document = hit.get("document_id")
+        if not statement or (audio_rework and _unrelated_to_audio_rework(statement, document)):
             continue
         dates = {field: hit[field] for field in _RECALL_DATES
                  if isinstance(hit.get(field), str) and hit[field].strip()}
-        fragment = {"bank_id": bank_id, "document_id": hit.get("document_id"),
+        fragment = {"bank_id": bank_id, "document_id": document,
                     "memory_id": hit.get("id"), "text": text, **dates}
         distinctions = {**qualifiers, **dates}
-        if fragment["document_id"]:
-            distinctions["document_id"] = fragment["document_id"]
+        if document:
+            distinctions["document_id"] = document
         positions = positions_by_text.setdefault(statement, {})
         for index, known in positions.items():
-            if any(distinctions[name] != known[name] for name in distinctions.keys() & known.keys()):
-                continue
+            conflicts = {name for name in distinctions.keys() & known.keys() if distinctions[name] != known[name]}
+            if conflicts:
+                # A documented original and its bare mirror can have different indexing times.
+                mirror = bool(document) != bool(known.get("document_id"))
+                if not (mirror and conflicts.issubset(_RECALL_DATES) and _overlapping_recall_events(distinctions, known)):
+                    continue
             # Keep provider order but prefer the same statement's citable source.
-            prior = fragments[index]
-            if fragment["document_id"] and not prior["document_id"]:
+            if document and not fragments[index]["document_id"]:
                 fragments[index] = fragment
-            positions[index] = {**known, **distinctions}
+                positions[index] = {**known, **distinctions}
+            else:
+                positions[index] = {**distinctions, **known}
             break
         else:
             positions[len(fragments)] = distinctions
