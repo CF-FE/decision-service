@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="figure-title figure-description">
+  <title id="figure-title">从原卡冻结目标，到结果可复用</title>
+  <desc id="figure-description">先冻结目标、业务边界和核验标准。缺证后补证重判，无合法候选交回重拟，唯一候选直接登记，多个合法候选存在取舍时请求有限判断。只有可执行路径进入采用和直接核验。结果沿原号回收并供合格下一次取用，人工复核并行进行。</desc>
+  <defs>
+    <marker id="arrow-green" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1L11 6L1 11Z" fill="#175A45"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1L11 6L1 11Z" fill="#244D6F"/>
+    </marker>
+    <marker id="arrow-gray" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1L11 6L1 11Z" fill="#6B8678"/>
+    </marker>
+  </defs>
+  <g font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+    <rect x="0" y="0" width="1920" height="1080" rx="0" fill="#F7F8F4"/>
+    <rect x="88" y="63" width="29" height="10" rx="5" fill="#175A45"/>
+    <text x="134" y="81" font-size="27" font-weight="650" fill="#175A45">决策流程</text>
+    <text x="88" y="164" font-size="70" font-weight="650" fill="#182B24">从原卡冻结目标，到结果可复用</text>
+    <text x="90" y="222" font-size="32" font-weight="400" fill="#465E53">先核证据和候选。实际采用后，核验这次动作直接影响的结果。</text>
+    <rect x="88" y="275" width="376" height="368" rx="24" fill="#FFFFFF" stroke="#CDD9D0" stroke-width="2"/>
+    <text x="116" y="327" font-size="40" font-weight="650" fill="#175A45">原卡冻结目标</text>
+    <text x="116" y="389" font-size="29" font-weight="400" fill="#465E53">记录业务对象与版本</text>
+    <text x="116" y="442" font-size="29" font-weight="400" fill="#465E53">写清过线标准</text>
+    <text x="116" y="495" font-size="29" font-weight="400" fill="#465E53">指定独立核验与证据</text>
+    <path d="M116 551L436 551" fill="none" stroke="#CDD9D0" stroke-width="2"/>
+    <text x="116" y="601" font-size="28" font-weight="650" fill="#175A45">开工前留证</text>
+    <rect x="528" y="275" width="794" height="368" rx="24" fill="#EEF2ED" stroke="#CDD9D0" stroke-width="2"/>
+    <text x="554" y="327" font-size="40" font-weight="650" fill="#175A45">证据与硬规则过滤</text>
+    <rect x="554" y="347" width="360" height="119" rx="20" fill="#FBF0DF" stroke="#E9D4B9" stroke-width="2"/>
+    <text x="582" y="397" font-size="35" font-weight="650" fill="#854F20">缺少证据</text>
+    <text x="582" y="435" font-size="27" font-weight="400" fill="#465E53">登记缺项，补证后再判</text>
+    <rect x="936" y="347" width="360" height="119" rx="20" fill="#FBF0DF" stroke="#E9D4B9" stroke-width="2"/>
+    <text x="964" y="397" font-size="35" font-weight="650" fill="#854F20">无合法候选</text>
+    <text x="964" y="435" font-size="27" font-weight="400" fill="#465E53">登记阻止，交回重拟</text>
+    <rect x="554" y="487" width="360" height="123" rx="20" fill="#E7F0E8" stroke="#C4D8CB" stroke-width="2"/>
+    <text x="582" y="537" font-size="35" font-weight="650" fill="#175A45">唯一合法候选</text>
+    <text x="582" y="576" font-size="27" font-weight="400" fill="#465E53">规则直选，直接登记</text>
+    <rect x="936" y="487" width="360" height="123" rx="20" fill="#E9F0F8" stroke="#CBD8E5" stroke-width="2"/>
+    <text x="964" y="537" font-size="35" font-weight="650" fill="#244D6F">多个合法候选</text>
+    <text x="964" y="576" font-size="27" font-weight="400" fill="#465E53">有实质取舍才请服务比较</text>
+    <path d="M468 450H524" fill="none" stroke="#175A45" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
+    <rect x="1386" y="275" width="446" height="150" rx="20" fill="#FFFFFF" stroke="#CDD9D0" stroke-width="2"/>
+    <text x="1414" y="325" font-size="40" font-weight="650" fill="#175A45">实际采用</text>
+    <text x="1414" y="372" font-size="27" font-weight="400" fill="#465E53">负责人选定动作并记录执行</text>
+    <rect x="1386" y="494" width="446" height="149" rx="20" fill="#FFFFFF" stroke="#CDD9D0" stroke-width="2"/>
+    <text x="1414" y="544" font-size="40" font-weight="650" fill="#175A45">直接核验</text>
+    <text x="1414" y="591" font-size="27" font-weight="400" fill="#465E53">核对动作影响的同版结果</text>
+    <path d="M734 613V666H1353V350H1382" fill="none" stroke="#175A45" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
+    <path d="M1116 613V666" fill="none" stroke="#175A45" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M1609 428V490" fill="none" stroke="#175A45" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
+    <path d="M1609 647V731" fill="none" stroke="#175A45" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
+    <rect x="528" y="737" width="794" height="142" rx="20" fill="#E9F0F8" stroke="#CBD8E5" stroke-width="2"/>
+    <text x="556" y="787" font-size="39" font-weight="650" fill="#244D6F">下一次取用</text>
+    <text x="556" y="834" font-size="28" font-weight="400" fill="#465E53">按同项目、场景和适用条件判断是否采纳</text>
+    <rect x="1386" y="737" width="446" height="142" rx="20" fill="#E7F0E8" stroke="#C4D8CB" stroke-width="2"/>
+    <text x="1414" y="787" font-size="39" font-weight="650" fill="#175A45">回收入账</text>
+    <text x="1414" y="834" font-size="28" font-weight="400" fill="#465E53">达成或未达成均可留证</text>
+    <path d="M1383 808H1326" fill="none" stroke="#244D6F" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+    <rect x="88" y="932" width="1744" height="84" rx="18" fill="#FFFFFF" stroke="#CDD9D0" stroke-width="2"/>
+    <path d="M115 974L166 974" fill="none" stroke="#6B8678" stroke-width="4"/>
+    <text x="188" y="986" font-size="34" font-weight="650" fill="#175A45">人工复核异步办理</text>
+    <text x="532" y="985" font-size="31" font-weight="400" fill="#465E53">可追溯、提异议、移交审计，业务流程继续推进</text>
+  </g>
+</svg>

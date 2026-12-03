@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="figure-title figure-description">
+  <title id="figure-title">告警与预警决策体系</title>
+  <desc id="figure-description">真实源告警和带模型版本、原期限的液温越限预警分别登记，并汇入设备证据。证据变化或期限到达触发复查。本地紧急必发经独立路径交给原执行器。其余情形先按本地规则处理，仍有多种合法动作时才请求有限判断，先定处置，再判断是否通知。由原执行器逐目标核验、发送和记账，实际恢复与预测真值沿业务台账反馈和回归。本图为讨论方案。影子只生成预览，实际通知仍走原有路由。</desc>
+  <defs>
+    <marker id="arrow-green" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1L11 6L1 11Z" fill="#175A45"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1L11 6L1 11Z" fill="#244D6F"/>
+    </marker>
+    <marker id="arrow-gray" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1L11 6L1 11Z" fill="#6B8678"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1L11 6L1 11Z" fill="#854F20"/>
+    </marker>
+  </defs>
+  <g font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+    <rect x="0" y="0" width="1920" height="1080" rx="0" fill="#F7F8F4"/>
+    <rect x="88" y="63" width="29" height="10" rx="5" fill="#175A45"/>
+    <text x="134" y="81" font-size="27" font-weight="650" fill="#175A45">讨论方案 · ADR-002</text>
+    <text x="88" y="164" font-size="70" font-weight="650" fill="#182B24">告警与预警决策体系</text>
+    <text x="90" y="222" font-size="32" font-weight="400" fill="#465E53">用设备证据和期限驱动研判，由原执行器掌握通知权</text>
+    <rect x="88" y="366" width="332" height="385" rx="23" fill="#EEF2ED" stroke="#CDD9D0" stroke-width="2"/>
+    <rect x="466" y="366" width="348" height="385" rx="23" fill="#FFFFFF" stroke="#CDD9D0" stroke-width="2"/>
+    <rect x="860" y="366" width="550" height="385" rx="23" fill="#FFFFFF" stroke="#CDD9D0" stroke-width="2"/>
+    <rect x="1456" y="366" width="376" height="385" rx="23" fill="#E7F0E8" stroke="#CDD9D0" stroke-width="2"/>
+    <text x="113" y="422" font-size="37" font-weight="650" fill="#175A45">两类信号</text>
+    <rect x="111" y="445" width="286" height="121" rx="16" fill="#FFFFFF" stroke="#CDD9D0" stroke-width="2"/>
+    <text x="129" y="489" font-size="33" font-weight="650" fill="#182B24">已发生告警</text>
+    <text x="129" y="536" font-size="27" font-weight="400" fill="#465E53">保留源轮次与原等级</text>
+    <rect x="111" y="584" width="286" height="143" rx="16" fill="#E9F0F8" stroke="#CBD8E5" stroke-width="2"/>
+    <text x="129" y="628" font-size="29" font-weight="650" fill="#244D6F">液温越限预警</text>
+    <text x="129" y="673" font-size="26" font-weight="400" fill="#465E53">机柜型号、运行条件</text>
+    <text x="129" y="708" font-size="26" font-weight="400" fill="#465E53">15／30／60 分钟窗口</text>
+    <path d="M422 505H444V655H422" fill="none" stroke="#6B8678" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M445 565H463" fill="none" stroke="#6B8678" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-gray)"/>
+    <text x="493" y="422" font-size="37" font-weight="650" fill="#175A45">设备证据</text>
+    <text x="493" y="480" font-size="26" font-weight="400" fill="#465E53">关联机房、类型和设备</text>
+    <text x="493" y="523" font-size="26" font-weight="400" fill="#465E53">留存可信样本与数据质量</text>
+    <path d="M491 554L789 554" fill="none" stroke="#CDD9D0" stroke-width="2"/>
+    <text x="493" y="610" font-size="33" font-weight="650" fill="#175A45">何时唤醒</text>
+    <text x="493" y="662" font-size="26" font-weight="400" fill="#465E53">关键证据改变或期限到达</text>
+    <text x="493" y="701" font-size="26" font-weight="400" fill="#465E53">静默期间也按时复查</text>
+    <path d="M817 505H857" fill="none" stroke="#175A45" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
+    <rect x="860" y="271" width="550" height="74" rx="18" fill="#FBF0DF" stroke="#E9D4B9" stroke-width="2"/>
+    <text x="886" y="317" font-size="28" font-weight="650" fill="#854F20">已配置的本地紧急必发 · 直接旁路</text>
+    <path d="M1110 364V348" fill="none" stroke="#854F20" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-amber)"/>
+    <path d="M1414 308H1640V363" fill="none" stroke="#854F20" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-amber)"/>
+    <text x="888" y="422" font-size="37" font-weight="650" fill="#175A45">本地规则先裁定</text>
+    <text x="888" y="471" font-size="29" font-weight="650" fill="#244D6F">仍有多种合法动作才请求有限判断</text>
+    <rect x="887" y="495" width="496" height="94" rx="16" fill="#E9F0F8"/>
+    <text x="906" y="535" font-size="31" font-weight="650" fill="#244D6F">处置怎么调整？</text>
+    <text x="906" y="570" font-size="26" font-weight="400" fill="#465E53">维持、按规则升级或转人工</text>
+    <path d="M1135 592V608" fill="none" stroke="#244D6F" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+    <rect x="887" y="611" width="496" height="112" rx="16" fill="#E9F0F8"/>
+    <text x="906" y="654" font-size="31" font-weight="650" fill="#244D6F">是否通知一次？</text>
+    <text x="906" y="695" font-size="26" font-weight="400" fill="#465E53">处置落定后，重查通知候选</text>
+    <path d="M1413 659H1453" fill="none" stroke="#175A45" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
+    <text x="1483" y="422" font-size="37" font-weight="650" fill="#175A45">原执行器</text>
+    <text x="1483" y="477" font-size="30" font-weight="650" fill="#175A45">同阶段唯一外发</text>
+    <text x="1483" y="532" font-size="27" font-weight="400" fill="#465E53">重查当前证据与目标</text>
+    <text x="1483" y="575" font-size="27" font-weight="400" fill="#465E53">条件仍满足才投递</text>
+    <path d="M1483 604L1805 604" fill="none" stroke="#B9D0C0" stroke-width="2"/>
+    <text x="1483" y="659" font-size="26" font-weight="400" fill="#465E53">按轮次、目标、阶段入账</text>
+    <text x="1483" y="701" font-size="26" font-weight="400" fill="#465E53">保存逐目标实际回执</text>
+    <path d="M631 754V802" fill="none" stroke="#6B8678" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-gray)"/>
+    <path d="M1640 754V802" fill="none" stroke="#6B8678" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-gray)"/>
+    <rect x="88" y="806" width="835" height="151" rx="20" fill="#FFFFFF" stroke="#CDD9D0" stroke-width="2"/>
+    <text x="115" y="852" font-size="36" font-weight="650" fill="#175A45">实际恢复与预测真值</text>
+    <text x="115" y="898" font-size="27" font-weight="400" fill="#465E53">恢复须有可信新证据，预测按原期限核实</text>
+    <text x="115" y="935" font-size="27" font-weight="400" fill="#465E53">命中、落空、漏报、干预与未知分别留证</text>
+    <rect x="981" y="806" width="851" height="151" rx="20" fill="#FFFFFF" stroke="#CDD9D0" stroke-width="2"/>
+    <text x="1008" y="852" font-size="36" font-weight="650" fill="#175A45">回归与反馈</text>
+    <text x="1008" y="898" font-size="27" font-weight="400" fill="#465E53">同一台账对照提议、实际处置、送达与结果</text>
+    <text x="1008" y="935" font-size="27" font-weight="400" fill="#465E53">回放原规则与有限判断，核验案例反馈下轮</text>
+    <path d="M925 882H978" fill="none" stroke="#6B8678" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-gray)"/>
+    <rect x="88" y="981" width="1744" height="64" rx="14" fill="#E9F0F8"/>
+    <text x="117" y="1023" font-size="30" font-weight="650" fill="#244D6F">影子只产生动作与消息预览。实际通知继续走原有路由。</text>
+  </g>
+</svg>

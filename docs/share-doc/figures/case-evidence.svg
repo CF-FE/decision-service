@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="figure-title figure-description">
+  <title id="figure-title">同一个 P023，两类证据回答不同问题</title>
+  <desc id="figure-description">在 P023 自然任务当时，唯一合法候选是先补听辨，规则直选，无模型与召回。独立的发布验收固定两个合法候选，项目经验送模三十四片、五千一百一十五字符，一次模型调用建议定点返工，未新增自然登记、反馈或音频作业。</desc>
+  <defs>
+    <marker id="arrow-green" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1L11 6L1 11Z" fill="#175A45"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1L11 6L1 11Z" fill="#244D6F"/>
+    </marker>
+    <marker id="arrow-gray" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1L11 6L1 11Z" fill="#6B8678"/>
+    </marker>
+  </defs>
+  <g font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+    <rect x="0" y="0" width="1920" height="1080" rx="0" fill="#F7F8F4"/>
+    <rect x="88" y="63" width="29" height="10" rx="5" fill="#175A45"/>
+    <text x="134" y="81" font-size="27" font-weight="650" fill="#175A45">案例证据</text>
+    <text x="88" y="164" font-size="70" font-weight="650" fill="#182B24">同一个 P023，两类证据回答不同问题</text>
+    <text x="90" y="222" font-size="32" font-weight="400" fill="#465E53">凡人音频定点返工 · 自然任务与发布验收分别留证</text>
+    <rect x="88" y="280" width="846" height="555" rx="26" fill="#FFFFFF" stroke="#CDD9D0" stroke-width="2"/>
+    <rect x="986" y="280" width="846" height="555" rx="26" fill="#FFFFFF" stroke="#CBD8E5" stroke-width="2"/>
+    <text x="125" y="337" font-size="35" font-weight="650" fill="#175A45">自然任务</text>
+    <text x="1023" y="337" font-size="35" font-weight="650" fill="#244D6F">发布验收</text>
+    <text x="125" y="389" font-size="30" font-weight="400" fill="#465E53">现场如何确定下一步</text>
+    <text x="1023" y="389" font-size="30" font-weight="400" fill="#465E53">验证经验召回和模型链路</text>
+    <path d="M125 424L898 424" fill="none" stroke="#CDD9D0" stroke-width="2"/>
+    <path d="M1023 424L1796 424" fill="none" stroke="#D8E2EB" stroke-width="2"/>
+    <text x="125" y="482" font-size="32" font-weight="650" fill="#175A45">唯一合法候选</text>
+    <text x="125" y="566" font-size="66" font-weight="650" fill="#182B24">先补听辨</text>
+    <text x="125" y="626" font-size="31" font-weight="400" fill="#465E53">规则直选，沿原卡办理</text>
+    <rect x="125" y="674" width="774" height="115" rx="18" fill="#E7F0E8"/>
+    <text x="152" y="745" font-size="38" font-weight="630" fill="#175A45">0 次模型调用</text>
+    <path d="M503 701L503 762" fill="none" stroke="#B8CEBF" stroke-width="2"/>
+    <text x="534" y="745" font-size="38" font-weight="630" fill="#175A45">0 次经验召回</text>
+    <text x="1023" y="482" font-size="32" font-weight="650" fill="#244D6F">固定两个合法候选</text>
+    <text x="1023" y="557" font-size="61" font-weight="650" fill="#182B24">34 片</text>
+    <text x="1301" y="557" font-size="61" font-weight="650" fill="#182B24">5,115 字符</text>
+    <text x="1023" y="607" font-size="29" font-weight="400" fill="#465E53">项目经验送模片段及字符数</text>
+    <rect x="1023" y="642" width="773" height="147" rx="18" fill="#E9F0F8"/>
+    <text x="1049" y="701" font-size="32" font-weight="650" fill="#244D6F">1 次模型调用</text>
+    <path d="M1288 689H1357" fill="none" stroke="#244D6F" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+    <text x="1382" y="701" font-size="34" font-weight="650" fill="#244D6F">建议定点返工</text>
+    <text x="1049" y="758" font-size="28" font-weight="400" fill="#465E53">新增自然登记、反馈和音频作业均为 0</text>
+    <rect x="88" y="888" width="1744" height="111" rx="18" fill="#EEF2ED" stroke="#CDD9D0" stroke-width="2"/>
+    <text x="125" y="953" font-size="32" font-weight="650" fill="#175A45">证据边界</text>
+    <text x="315" y="953" font-size="32" font-weight="400" fill="#182B24">双候选验收验证链路。召回是否改变自然任务的采用选择，仍待合格样本。</text>
+  </g>
+</svg>
