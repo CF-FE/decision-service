@@ -14,6 +14,7 @@ V2Permission = Literal[
     "register", "read", "review", "audit", "curate",
     "approval_open", "approval_attest", "approval_read",
 ]
+PRIVATE_OAUTH_PREFIX = "decision-private-"
 
 
 class Caller(BaseModel):
@@ -24,6 +25,7 @@ class Caller(BaseModel):
     v1_enabled: bool = True
     v2_grants: dict[Name, list[V2Permission]] = Field(default_factory=dict)
     _oauth_principal: str | None = PrivateAttr(default=None)
+    _oauth_client_id: str | None = PrivateAttr(default=None)
     _program_authenticated: bool = PrivateAttr(default=False)
 
     @model_validator(mode="after")
@@ -42,6 +44,30 @@ class HindsightOutcomeSource(BaseModel):
     producer_secret: SecretStr = Field(min_length=32)
 
 
+class ConfidentialOAuthClient(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    github_principal: Annotated[str, StringConstraints(pattern=r"^github:[a-z0-9][a-z0-9-]*$")]
+    caller_scope: Name
+    project_id: str
+    redirect_uri: AnyHttpUrl
+    client_secret_file: Path
+    enabled: StrictBool = False
+    permissions: list[Literal["approval_open", "approval_attest", "approval_read"]] = Field(
+        default_factory=lambda: ["approval_read"], min_length=1
+    )
+
+    _project_id = field_validator("project_id")(project_uuid)
+
+    @model_validator(mode="after")
+    def validate_credentials(self) -> Self:
+        url = self.redirect_uri
+        if (url.scheme != "https" or url.username or url.password or url.fragment is not None
+                or "*" in str(url) or not self.client_secret_file.is_absolute()):
+            raise ValueError("confidential OAuth requires an exact HTTPS callback and absolute credential file")
+        return self
+
+
 class GitHubOAuthSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -51,6 +77,14 @@ class GitHubOAuthSettings(BaseModel):
     client_id: SecretStr
     client_secret: SecretStr
     signing_key: SecretStr
+    confidential_clients: dict[Name, ConfidentialOAuthClient] = Field(default_factory=dict)
+
+    @field_validator("confidential_clients")
+    @classmethod
+    def confidential_ids(cls, clients):
+        if any(not re.fullmatch(PRIVATE_OAUTH_PREFIX + r"[A-Za-z0-9_-]{32,100}", key) for key in clients):
+            raise ValueError("confidential OAuth requires a newly provisioned private client ID")
+        return clients
 
     @field_validator("public_base_url")
     @classmethod
@@ -262,6 +296,17 @@ class Settings(BaseModel):
     @model_validator(mode="after")
     def validate_v2_identities(self) -> Self:
         program_scopes = {c.caller_scope for c in self.callers.values()}
+        if self.github_oauth:
+            private_scopes = [client.caller_scope for client in self.github_oauth.confidential_clients.values()]
+            other_scopes = program_scopes | set(self.github_oauth.principals.values()) | {
+                caller.caller_scope for caller in self.v2_web_logins.values()
+            }
+            if (len(set(private_scopes)) != len(private_scopes) or other_scopes.intersection(private_scopes)
+                    or self.github_oauth.client_id.get_secret_value().startswith(PRIVATE_OAUTH_PREFIX)):
+                raise ValueError("confidential OAuth clients require distinct caller identities and client IDs")
+            if any(client.project_id not in self.approval_projects
+                   for client in self.github_oauth.confidential_clients.values()):
+                raise ValueError("confidential approval clients require a configured approval project")
         for project_id in self.approval_projects:
             project_uuid(project_id)
         approval_scopes = {caller.caller_scope for caller in self.callers.values()

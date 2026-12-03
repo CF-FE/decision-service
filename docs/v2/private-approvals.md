@@ -47,6 +47,16 @@ Decision Service 将已冻结的请示和获授权核证者转达的私聊答复
 
 项目内换任沿用已有任命目录及其身份、排除项目、来源和有效期规则。最新受信快照生效后，新任可以查回和续办原单，旧任的派生权限随之收回。旧任具备的其他项目权限按其独立授权继续生效。只有具名 G8 或其他显式获得该项目 `approval_attest` 的核证身份可以代表原私聊答复。核证身份或允许批准人尚待确认时，可以启用项目的发起和查询，同时保留核证授权空缺或将 `approver_ids` 留空。服务从认证连接记录 `caller_scope`。HTTP 和 MCP 复用程序 Bearer 或已绑定具名调用者的 GitHub OAuth；现任负责人派生登记仍要求原登记策略认可的独立程序 Bearer。浏览器审核会话的权限范围限于审核入口。
 
+### 预注册机密连接
+
+同一 GitHub 登录可另配一个预注册机密客户端。保留原 `github_oauth.principals`，在 `github_oauth.confidential_clients` 中按新生成的 `decision-private-` 客户端 ID 登记 `github_principal`、独立的 `caller_scope`、试点 `project_id`、精确的 HTTPS `redirect_uri`、服务侧 `client_secret_file` 和 `permissions`。生产密钥通过独立的 systemd 凭据文件注入。新连接默认 `enabled=false`，初始权限为 `approval_read`。现有 DCR 继续使用公共客户端方式。
+
+持有者在私有 MCP 连接中选择预注册 OAuth，使用独立 Client ID、通过安全通道取得的 Client Secret，以及 `client_secret_post`。从管理页拿到实际回调并精确登记，才启用该客户端。授权使用现有发行者、资源地址和 S256 PKCE。服务在换取及刷新时通过 SDK 校验客户端密钥，且使用独立签名域签发该客户端的下游令牌。只有通过签名、发行者及受众校验的专属令牌与配置的 GitHub 登录同时匹配，才取得独立项目身份。[ChatGPT OAuth 回调与客户端注册](https://developers.openai.com/plugins/build/auth#redirect-url)
+
+目标私聊调用只读工具 `get_approval_connection`，读回独立 `caller_scope`、`connection_type=confidential_oauth`、项目 UUID 和当前审批权限。这一步不需要任何请示。仅在目标会话验明独立连接后，给该客户端增加审批核证权限并确认项目批准人范围。
+
+撤回时禁用专属客户端并重启。轮换用新 Client ID 和新凭据，使旧版专属 access 和 refresh 令牌随旧客户端停用，原公共 OAuth 连接继续使用原令牌。回退旧二进制时先恢复先前配置和凭据挂载。旧版使用原公共签名密钥，拒绝新签名域的专属令牌。
+
 ```json
 {
   "db_path": "/absolute/dev/state/decision-service.sqlite3",

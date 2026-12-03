@@ -75,6 +75,8 @@ class V2Tools:
         self.settings = settings
         self.approvals = approvals
         if approvals is not None:
+            self._add("get_approval_connection", NoInput, self.approval_connection, (), {"approval_connection"},
+                      "Read this verified confidential connection's identity and project approval permissions.")
             self._add("open_approval_request", OpenInput, approvals.open, ("project_id",), {"approval_open"},
                       "Freeze a project approval request before asking for a private reply.", write=True)
             self._add("record_approval_reply", ReplyInput, approvals.record_reply, ("project_id", "request_id"),
@@ -116,6 +118,13 @@ class V2Tools:
                                                         idempotentHint=False, openWorldHint=False))
                 self._tools[tool.name] = (tool, ManagedPollInput, self.managed_poll.call, (), {"managed_poll"})
 
+    def approval_connection(self, caller):
+        if caller._oauth_client_id is None:
+            raise APIError("forbidden_scope")
+        return {"caller_scope": caller.caller_scope, "connection_type": "confidential_oauth",
+                "project_id": caller.project_ids[0],
+                "permissions": sorted(self.approvals.available_permissions(caller))}
+
     def list_audit_projects(self, caller):
         dynamic = (self.settings.workspace_audit_actor(caller) or self.settings.workspace_override_actor(caller))
         explicit = [project_id for project_id, grants in caller.v2_grants.items()
@@ -149,6 +158,8 @@ class V2Tools:
         grants = {grant for project in caller.v2_grants.values() for grant in project} - APPROVAL_PERMISSIONS
         if self.approvals is not None:
             grants.update(self.approvals.available_permissions(caller))
+            if caller._oauth_client_id is not None:
+                grants.add("approval_connection")
         if self.settings.workspace_audit is not None:
             if self.settings.workspace_audit_actor(caller) or self.settings.workspace_override_actor(caller):
                 grants.update({"audit", "audit_projects"})
