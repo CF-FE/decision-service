@@ -315,6 +315,46 @@ def test_old_reports_do_not_infer_a_reporter_from_a_later_replay(cover_review):
     assert response(app, "GET", history, READER)["items"] == historical
 
 
+def test_result_report_count_matches_detail_through_current_and_archive_pages(cover_review):
+    app, resource, original, adopted, revised = provision(cover_review)
+    history = resource.removesuffix("/outcome") + "/result-reports"
+
+    def page(path=REGISTRATIONS, **params):
+        return response(app, "GET", path, READER, params=params)
+
+    [pending] = page(archive_scope="current", outcome_status="pending")["items"]
+    assert pending["result_report_count"] == 1
+    register(app, {**adopted, "revision": 3})
+    [same] = page(archive_scope="current", outcome_status="pending")["items"]
+    assert same["revision"] == 3 and same["result_report_count"] == 1
+    endpoint = resource + "/observations"
+    response(app, "POST", endpoint, json=observation(adopted, revised))
+    update = observation(adopted, revised, revision=2, verdict="met", occurred_at="2026-12-01T01:40:00Z")
+    response(app, "POST", endpoint, json=update)
+    response(app, "POST", outcome_url(revised) + "/target", json={"registration_revision": 1})
+    newest = {**adopted, "revision": 4, "result": {**adopted["result"], "revision": 2, "outcome": "pending"}}
+    register(app, newest)
+    current = page(archive_scope="current", limit=1)
+    [reported] = current["items"]
+    [unreported] = page(archive_scope="current", limit=1, cursor=current["next_cursor"])["items"]
+    assert (reported["registration_id"], reported["result_report_count"]) == (original["registration_id"], 4)
+    assert (unreported["registration_id"], unreported["result_report_count"]) == (revised["registration_id"], 0)
+    reports = page(history, registration_revision=newest["revision"])["items"]
+    assert reported["result_report_count"] == len(reports)
+    assert sorted((row["source"], row["revision"]) for row in reports) == [
+        ("direct", 1), ("direct", 2), ("registration", 1), ("registration", 2),
+    ]
+    assert len(page(history, registration_revision=2)["items"]) == 1
+
+    cover_review[-1]("2026-12-10T00:00:00Z")
+    for path, params in (
+        (REGISTRATIONS, {"archive_scope": "archived"}),
+        ("/v2/archived-registrations", {}),
+    ):
+        [archived] = page(path, outcome_status="met", sample_kind="natural", **params)["items"]
+        assert archived["registration_id"] == original["registration_id"] and archived["result_report_count"] == 4
+
+
 def test_review_outcome_filters_and_batch_use_the_current_same_registration_outcome(cover_review):
     app, resource, original, adopted, revised = provision(cover_review)
     legacy = deepcopy(adopted)

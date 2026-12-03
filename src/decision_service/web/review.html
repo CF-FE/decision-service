@@ -52,9 +52,9 @@
           <div class="panel-head"><h2 id="ledger-title" tabindex="-1">决策登记</h2><span id="row-count" role="status"></span></div>
           <form id="registration-filters" class="filters" aria-label="登记筛选">
             <label id="archive-project-filter" hidden>项目<select id="archive-project"></select></label>
-            <label>场景<input name="scene_query" type="search" placeholder="输入场景关键词"></label>
+            <label>场景<input name="scene_query" type="search" placeholder="场景关键词"></label>
             <label>样本<select name="sample_kind"><option value="natural">自然登记</option><option value="exercise">演练</option><option value="">全部样本</option></select></label>
-            <label>回执<select name="feedback_missing"><option value="">全部回执状态</option><option value="true">到期待补</option><option value="false">无到期缺项</option></select></label>
+            <label>回执<select name="feedback_missing"><option value="">全部</option><option value="true">到期待补</option><option value="false">无到期缺项</option></select></label>
             <label id="review-status-filter">复核状态<select name="review_status"><option value="">全部</option><option value="approve">已认可</option><option value="disapprove">不认可</option></select></label>
             <label>目标结果
               <select name="outcome_status">
@@ -68,9 +68,11 @@
                 <option value="no_result">暂无结果</option>
               </select>
             </label>
-            <label data-metric-date>指标起始日期<input name="start" type="date" required></label>
-            <label data-metric-date>指标截止日期<input name="end" type="date" required></label>
-            <button type="submit" class="button secondary">筛选</button>
+            <div class="registration-filter-apply">
+              <label data-metric-date>指标起始日期<input name="start" type="date" required></label>
+              <label data-metric-date>指标截止日期<input name="end" type="date" required></label>
+              <button type="submit" class="button secondary">筛选</button>
+            </div>
           </form>
           <p id="archive-batch-hint" class="notice" hidden>选择一个有复核权限的项目后可批量认可。</p>
           <div id="batch-panel" class="batch-panel" hidden>
@@ -85,7 +87,7 @@
             </div>
           </div>
           <form id="audit-filters" class="filters" aria-label="审计筛选" hidden>
-            <label>场景<input name="scene_query" type="search" placeholder="输入场景关键词"></label>
+            <label>场景<input name="scene_query" type="search" placeholder="场景关键词"></label>
             <label>办理范围<select name="pending_only"><option value="">全部事项</option><option value="true">未办结</option></select></label>
             <label>登记编号<input name="registration_id" placeholder="按原登记查找"></label>
             <button type="submit" class="button secondary">筛选</button>

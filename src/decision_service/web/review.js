@@ -271,6 +271,12 @@ function section(title, ...parts) {
   return panel;
 }
 
+function detailDisclosure(title, ...parts) {
+  const panel = element("details", null, "detail-section detail-disclosure");
+  panel.append(element("summary", title), ...parts);
+  return panel;
+}
+
 function rawDetails(summary, value) {
   const panel = element("details");
   panel.append(element("summary", summary), element("pre", JSON.stringify(value, null, 2)));
@@ -676,7 +682,14 @@ function renderRows() {
     control.dataset.project = project;
     control.setAttribute("aria-current", String(id === state.selected && project === state.selectedProject));
     const left = element("span");
-    left.append(element("strong", title),
+    const caption = element("span", null, "record-caption");
+    caption.append(element("strong", title));
+    if (!audit) {
+      const count = item.result_report_count;
+      const reportCount = Number.isSafeInteger(count) && count >= 0 ? `已上报 ${count} 条` : "上报条数待确认";
+      caption.append(element("small", reportCount, "record-report-count"));
+    }
+    left.append(caption,
       element("small", subtitle, state.view === "archive" ? "archive-record-source" : "record-code"));
     const right = element("span", null, "record-end");
     const due = item.outstanding_events?.some((event) => event.due);
@@ -733,14 +746,15 @@ function reviewChip(opinion) {
 }
 
 function reviewDetail(record) {
-  const detail = section("我的复核", facts([
-    ["状态", reviewChip(record.review_opinion)],
-    ["异议", element("span", record.review_reason || "未填写", "review-reason")],
-  ]));
+  const detail = element("section", null, "registration-review");
   detail.id = "my-registration-review";
   detail.dataset.registration = record.registration_id;
   detail.dataset.project = record.project_id;
   detail.dataset.revision = record.revision;
+  const heading = element("h4", "我的复核");
+  heading.id = "my-registration-review-title";
+  detail.setAttribute("aria-labelledby", heading.id);
+  detail.append(heading, reviewChip(record.review_opinion), detailSummaryField("异议", record.review_reason || "未填写"));
   return detail;
 }
 
@@ -1209,7 +1223,7 @@ function resultReportSection(record, viewedRevision) {
     more.disabled = true;
     table.setAttribute("aria-busy", "true");
     notice(status, "正在读取结果上报记录…");
-    const query = new URLSearchParams({limit: "20"});
+    const query = new URLSearchParams({limit: "3"});
     if (viewedRevision != null) query.set("registration_revision", viewedRevision);
     if (pageCursor) query.set("cursor", pageCursor);
     const path = `registrations/${encodeURIComponent(record.registration_id)}/result-reports?${query}`;
@@ -1244,16 +1258,49 @@ function resultReportSection(record, viewedRevision) {
   return {panel, load};
 }
 
+function detailSummaryField(label, value) {
+  const preview = value.replace(/\s+/g, " ").trim();
+  const characters = Array.from(preview);
+  if (characters.length > 60 || preview !== value) {
+    const disclosure = element("details", null, "detail-summary-field");
+    const toggle = element("summary", label);
+    const excerpt = characters.length > 60 ? `${characters.slice(0, 60).join("")}…` : preview;
+    toggle.append(element("span", ` · ${excerpt}`, "detail-summary-preview"));
+    disclosure.append(toggle, element("p", value, "detail-summary-text"));
+    return disclosure;
+  }
+  const field = element("p", null, "detail-summary-field");
+  field.append(element("strong", label), " · ", element("span", value));
+  return field;
+}
+
+function registrationOutcome(record, viewedRevision, adoptedCandidate) {
+  const outcomeStatus = record.outcome_status ?? record.result?.outcome ?? "no_result";
+  const outcomeSource = record.outcome_source ?? (record.result ? "registration" : null);
+  const sourceLabel = {direct: "独立核验", registration: "原登记回执"}[outcomeSource];
+  const summary = element("section", null, "registration-outcome");
+  const heading = element("h4", viewedRevision == null ? "最近目标结果" : "所见版本的目标结果");
+  heading.id = "registration-outcome-title";
+  summary.setAttribute("aria-labelledby", heading.id);
+  const values = element("div", null, "registration-outcome-values");
+  values.append(outcomeChip(outcomeStatus));
+  if (sourceLabel) values.append(element("span", `来源 · ${sourceLabel}`));
+  values.append(element("span", `产物版本 · ${record.artifact_version}`));
+  summary.append(heading, values, detailSummaryField("事前目标", record.goal.criterion),
+    detailSummaryField("实际采用", adoptedCandidate));
+  if (record.missing_evidence.length) {
+    const evidence = element("details", null, "detail-summary-field registration-missing-evidence");
+    evidence.append(element("summary", `缺少证据（${record.missing_evidence.length} 项）`),
+      references(record.missing_evidence));
+    summary.append(evidence);
+  }
+  return summary;
+}
+
 function renderRegistration(record, viewedRevision) {
-  const {subject_ref: subject, goal, rule, node, application, result, decision, project_id: project} = record;
-  const outcomeStatus = record.outcome_status ?? result?.outcome ?? "no_result";
-  const outcomeSource = record.outcome_source ?? (result ? "registration" : null);
-  const outcome = outcomeChip(outcomeStatus);
-  const outcomeSourceLabel = {direct: "独立核验", registration: "原登记回执"}[outcomeSource];
-  const outcomeValue = element("span");
-  outcomeValue.append(outcome);
-  if (outcomeSourceLabel) outcomeValue.append(` · ${outcomeSourceLabel}`);
+  const {subject_ref: subject, rule, node, application, result, decision, project_id: project} = record;
   const candidateName = (id) => record.candidates.find((choice) => choice.candidate_id === id)?.description || id;
+  const adoptedCandidate = candidateName(application?.effective_candidate_id) || "未确认";
   const actions = element("div", null, "actions");
   actions.append(button("查看关联审计", (event) => openRelatedAudits(record, event.currentTarget)));
   if (canReview(project)) actions.append(button("认可", () => registrationOpinion(record, "approve"), true),
@@ -1271,33 +1318,34 @@ function renderRegistration(record, viewedRevision) {
     candidates.append(item);
   }
   const reports = resultReportSection(record, viewedRevision);
+  const heading = title(record.scene_id,
+    `${projectCaption(project)} · ${label(record.sample_kind)} · 登记修订 ${record.revision}`, record.registration_id);
+  heading.classList.add("registration-title");
   const outputs = [
-    title(record.scene_id, `${projectCaption(project)} · ${label(record.sample_kind)} · 登记修订 ${record.revision}`, record.registration_id),
-    facts([["原任务", subject.task_id], ["工作单元", subject.unit_id], ["责任人", record.assignee],
-      ["产物版本", record.artifact_version], ["登记时间", displayDate(record.registered_at)]]),
-    actions,
+    heading,
+    registrationOutcome(record, viewedRevision, adoptedCandidate),
     ...(canReview(project) ? [reviewDetail(record)] : []),
-    section("目标与判断", facts([["事前目标", goal.criterion], ["判断路径", chip(decision.path)],
-      ["推荐候选", candidateName(decision.selected_candidate_id) || "未形成建议"],
-      ["实际采用", candidateName(application?.effective_candidate_id) || "未确认"],
-      ["目标结果", outcomeValue], ["原决定", decision.decision_id]]),
-    record.missing_evidence.length ? facts([["缺少证据", references(record.missing_evidence)]]) : element("span")),
-    section("候选与过滤依据", candidates),
-    section("原件与规则", facts([["规则仓库", rule.repository], ["规则提交", rule.commit],
+    actions,
+    reports.panel,
+    section("判断依据", facts([["判断路径", chip(decision.path)],
+      ["推荐候选", candidateName(decision.selected_candidate_id) || "未形成建议"]])),
+    detailDisclosure("登记信息", facts([["原任务", subject.task_id], ["工作单元", subject.unit_id],
+      ["责任人", record.assignee], ["登记时间", displayDate(record.registered_at)], ["原决定", decision.decision_id]])),
+    detailDisclosure("候选与过滤依据", candidates),
+    detailDisclosure("原件与规则", facts([["规则仓库", rule.repository], ["规则提交", rule.commit],
       ["适用条款", rule.clause_ids.join("、")], ["验收节点", node.node_id],
       ["复查条件", node.recheck_condition], ["节点实际到达", displayDate(node.reached_at)],
       ["原线程父评论", record.origin?.parent_comment_id],
       ["重新检查时间", node.recheck_at ? displayDate(node.recheck_at) : null]]),
     references([...record.evidence_refs, ...node.evidence_refs, ...(application?.evidence_refs || []),
       ...(result?.evidence_refs || [])])),
-    section("反馈回执", facts([["已确认", references(eventReferences(record.accepted_feedback))],
+    detailDisclosure("反馈回执", facts([["已确认", references(eventReferences(record.accepted_feedback))],
       ["应收未确认", references(eventReferences(record.outstanding_events))]])),
-    reports.panel,
-    section("登记历史", history, button("读取最新修订", () => loadDetail(record.registration_id, undefined, false, project)),
+    detailDisclosure("登记历史", history, button("读取最新修订", () => loadDetail(record.registration_id, undefined, false, project)),
       ...(record.previous_registration_id ? [button("查看上笔关联登记",
         () => loadDetail(record.previous_registration_id, undefined, false, project))] : [])),
   ];
-  if (record.case_refs?.length) outputs.push(section("采用的历史案例", ...record.case_refs.map((item) =>
+  if (record.case_refs?.length) outputs.push(detailDisclosure("采用的历史案例", ...record.case_refs.map((item) =>
     facts([["案例", `${item.bank_id} / ${item.document_id}`], ["审计修订", `${item.audit_id} · ${item.audit_revision}`],
       ["实际作用", item.applied_effect], ["出处", references(item.evidence_refs)]]))));
   if (record.retest_links?.length) outputs.push(section("关联复验", ...record.retest_links.map((item) =>
@@ -1514,44 +1562,34 @@ function auditStatus(record) {
 }
 
 function renderAudit(record, panel = $("detail"), related = null) {
-  const actions = element("div", null, "actions");
-  if (!related) {
-    actions.append(button("查看当时登记版本", () =>
-      navigateRegistration(record.registration_id, record.seen_revision, record.project_id)));
-  }
   const claim = record.claim;
   const route = record.audit_route;
   const ownOpinion = record.opinions.findLast((opinion) => opinion.author === state.callerScope);
+  const registrationVersion = button("查看当时登记版本", () => {
+    if (related) {
+      related.context.trigger = null;
+      $("related-audit").close();
+      loadDetail(record.registration_id, record.seen_revision, true, record.project_id);
+      $("dossier-title").focus({preventScroll: true});
+    } else navigateRegistration(record.registration_id, record.seen_revision, record.project_id);
+  });
+  const actions = element("div", null, "actions");
+  actions.append(registrationVersion);
+  if (related && canReview(record.project_id)) actions.append(
+    button("认可", () => registrationOpinion(related.registration, "approve", related), true),
+    button("不认可", () => registrationOpinion(related.registration, "disapprove", related)));
+  const overview = element("div", null, "audit-overview");
+  overview.append(element("strong", "审计状态"), auditStateChip(record),
+    element("span", `所见登记修订 ${record.seen_revision}`));
   const sections = [
     title(claim.statement, `${related ? projectCaption(record.project_id) + " · " : ""}${claim.step} · 审计修订 ${record.revision}`, record.audit_id),
-    facts([["审计状态", auditStateChip(record)], ["登记编号", record.registration_id],
-      ["所见登记版本", record.seen_revision], ["审计来源", record.source === "sample" ? "Dot 主动选案" : "人工复核"],
-      ["审计接收者", record.assigned_to || "待指派"],
-      ["当前指派规则", route ? `${route.caller_scope} · ${route.source === "workspace_default" ? "工作区默认" : "项目专属"}` : null],
-      ["待改派", record.reassignment_required ? "接收者由复核人改派" : null],
-      ["Dot 签收时间", record.claimed_at ? displayDate(record.claimed_at) : (record.assigned_to ? "待签收" : null)]]),
+    overview,
     ...(related ? [section(`所见登记修订 ${related.registration.revision} 的复核`,
       facts([["产物版本", related.registration.artifact_version], ["登记场景", related.registration.scene_id]]),
-      ...(canReview(record.project_id) ? [facts([["我在此审计的意见", reviewChip(ownOpinion?.opinion)],
-        ["异议", ownOpinion?.reason || "未填写"]]),
-      button("认可", () => registrationOpinion(related.registration, "approve", related), true),
-      button("不认可", () => registrationOpinion(related.registration, "disapprove", related))] : []))] : [actions]),
-    section("原主张与出处", facts([["范围", claim.scope], ["出处", references(claim.evidence_refs)]])),
-    roundsSection(record.submissions || []),
+      ...(canReview(record.project_id) ? [facts([["我在此审计的意见", reviewChip(ownOpinion?.opinion)]]),
+        detailSummaryField("异议", ownOpinion?.reason || "未填写")] : []), actions)] : [actions]),
   ];
-  if (record.opinions.length) sections.splice(4, 0, section("审阅意见", ...record.opinions.map((opinion) => {
-    const entry = element("div", null, "phase");
-    entry.append(facts([["意见", chip(opinion.opinion)], ["提交人", opinion.author],
-      ["所见登记版本", opinion.seen_revision], ["提出时间", displayDate(opinion.created_at)], ["异议", opinion.reason || "未填写"],
-      ["签收", opinion.claimed_by || (record.assigned_to ? "待签收" : "待指派")]]));
-    if (opinion.reply) entry.append(findingDetails("Dot 对这条意见的答复", opinion.reply));
-    return entry;
-  })));
-  if (record.priority) sections.push(prioritySection(record, related));
-  if (record.evidence_request) sections.push(section("待补证", facts([
-    ["缺项", record.evidence_request.missing.join("、")], ["接续人", record.evidence_request.owner],
-    ["复查条件", record.evidence_request.review_condition], ["出处", references(record.evidence_request.evidence_refs)],
-  ])));
+  if (record.completion) sections.push(section("销项依据", findingDetails("已在同一审计事项销项", record.completion)));
   if (record.disposition) sections.push(section("原卡处置回写", dispositionDetails(record.disposition),
     facts([["生效提交", record.disposition.rule_commit], ["触发条件", record.disposition.trigger_condition],
       ["复验标准", record.disposition.success_criterion], ["预期动作", record.disposition.expected_action],
@@ -1562,7 +1600,26 @@ function renderAudit(record, panel = $("detail"), related = null) {
       navigateRegistration(retest.registration_id, retest.seen_revision, record.project_id)) : retest.registration_id],
     ["核验结果", chip(retest.outcome || retest.status || "unknown")], ["范围", retest.scope],
     ["时间", displayDate(retest.created_at)], ["出处", references([...retest.evidence_refs, retest.receipt?.source_ref])]]))));
-  if (record.completion) sections.push(section("销项依据", findingDetails("已在同一审计事项销项", record.completion)));
+  if (record.priority) sections.push(prioritySection(record, related));
+  if (record.evidence_request) sections.push(section("待补证", facts([
+    ["缺项", record.evidence_request.missing.join("、")], ["接续人", record.evidence_request.owner],
+    ["复查条件", record.evidence_request.review_condition], ["出处", references(record.evidence_request.evidence_refs)],
+  ])));
+  sections.push(section("原主张与出处", facts([["范围", claim.scope], ["出处", references(claim.evidence_refs)]])),
+    roundsSection(record.submissions || []));
+  if (record.opinions.length) sections.push(section("审阅意见", ...record.opinions.map((opinion) => {
+    const entry = element("div", null, "phase");
+    entry.append(facts([["意见", chip(opinion.opinion)], ["提交人", opinion.author],
+      ["所见登记版本", opinion.seen_revision], ["提出时间", displayDate(opinion.created_at)], ["异议", opinion.reason || "未填写"],
+      ["签收", opinion.claimed_by || (record.assigned_to ? "待签收" : "待指派")]]));
+    if (opinion.reply) entry.append(findingDetails("Dot 对这条意见的答复", opinion.reply));
+    return entry;
+  })));
+  sections.push(detailDisclosure("审计信息", facts([["登记编号", record.registration_id],
+    ["审计来源", record.source === "sample" ? "Dot 主动选案" : "人工复核"], ["审计接收者", record.assigned_to || "待指派"],
+    ["当前指派规则", route ? `${route.caller_scope} · ${route.source === "workspace_default" ? "工作区默认" : "项目专属"}` : null],
+    ["待改派", record.reassignment_required ? "接收者由复核人改派" : null],
+    ["Dot 签收时间", record.claimed_at ? displayDate(record.claimed_at) : (record.assigned_to ? "待签收" : null)]])));
   sections.push(timelineSection(record.events || []));
   panel.replaceChildren(...sections);
 }

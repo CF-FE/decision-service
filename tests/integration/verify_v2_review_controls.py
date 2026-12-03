@@ -123,6 +123,11 @@ def verify(browser, expect, root, screenshots=None):
         page.locator('#rows [data-record="case-00"]').click()
         detail = page.locator("#detail")
         dialog = page.get_by_role("dialog")
+        missing = detail.locator(".registration-outcome details").filter(has_text="缺少证据")
+        expect(missing.locator("summary")).to_contain_text("1 项")
+        missing.locator("summary").click()
+        expect(missing.get_by_text("同版 160px 样图", exact=True)).to_be_visible()
+        missing.locator("summary").click()
 
         def open_opinion(button, required):
             detail.get_by_role("button", name=button, exact=True).click()
@@ -422,6 +427,12 @@ def verify(browser, expect, root, screenshots=None):
         expect(short_row).to_have_attribute("aria-current", "true")
         expect(registration_form.get_by_label("场景")).to_have_value("cover")
         assert positions() == before
+        trigger.click()
+        related.get_by_role("button", name="查看当时登记版本").click()
+        expect(related).to_be_hidden()
+        expect(detail.get_by_role("heading", name="所见版本的目标结果")).to_be_visible()
+        expect(detail.locator(".detail-title")).to_contain_text("case-14")
+        expect(short_row).to_have_attribute("aria-current", "true")
 
         page.set_viewport_size({"width": 390, "height": 844})
         long_row.click()
@@ -522,6 +533,11 @@ def verify_outcome_filter(browser, expect, root, screenshots=None):
         page.on("pageerror", lambda error: page_errors.append(str(error)))
         login(page, expect, base, REVIEW_TOKEN)
         form = page.get_by_role("form", name="登记筛选")
+        date_actions = form.locator('input[type="date"], button[type="submit"]')
+        assert date_actions.evaluate_all("""controls => {
+            const bottoms = controls.map(el => el.getBoundingClientRect().bottom);
+            return bottoms.length === 3 && Math.max(...bottoms) - Math.min(...bottoms) < 2;
+        }""")
         status = form.get_by_label("目标结果")
         submit = form.get_by_role("button", name="筛选")
         rows = page.locator("#rows [data-record]")
@@ -545,6 +561,7 @@ def verify_outcome_filter(browser, expect, root, screenshots=None):
         expect(approve).to_have_text("批量认可（32 条）")
         all_rows.uncheck()
         page.get_by_role("checkbox", name=re.compile(r"^勾选登记 changes-after-selection ·")).check()
+        expect(row("changes-after-selection")).to_contain_text("已上报 0 条")
         row("changes-after-selection").click()
         reports = page.get_by_role("region", name="结果上报记录")
         expect(reports.get_by_role("status")).to_have_text("暂无结果上报记录，等待核验结果入账。")
@@ -599,17 +616,40 @@ def verify_outcome_filter(browser, expect, root, screenshots=None):
         submit.click()
         expect(rows).to_have_count(1)
         expect(row("changes-after-selection")).to_be_visible()
+        expect(row("changes-after-selection")).to_contain_text("已上报 2 条")
         expect(page.locator("#batch-total")).to_have_text("（1 条）")
         direct_path = re.compile(rf"/projects/{PROJECT_ID}/registrations/changes-after-selection/result-reports\?")
-        page.route(direct_path, lambda route: route.continue_(url=route.request.url.replace("limit=20", "limit=1")))
+        page.route(direct_path, lambda route: route.continue_(url=re.sub(r"limit=\d+", "limit=1", route.request.url)))
         row("changes-after-selection").click()
         detail = page.locator("#detail")
-        target = detail.locator(".detail-section").filter(has=page.get_by_role("heading", name="目标与判断"))
+        target = detail.locator(".registration-outcome")
         expect(target.get_by_text("未达成", exact=True)).to_be_visible()
         expect(target.get_by_text("独立核验", exact=False)).to_be_visible()
+        expect(target.get_by_text("内部采用", exact=True)).to_be_visible()
+        expect(target.get_by_text("缺少证据", exact=False)).to_have_count(0)
         table = reports.get_by_role("table", name="结果上报记录")
         expect(table.get_by_role("columnheader")).to_have_text(["核验时间", "入账时间", "结论", "核验人", "上报人", "上报方式"])
         expect(table.get_by_text("当前有效", exact=True)).to_be_visible()
+        assert reports.evaluate("""panel => {
+            const detail = document.getElementById('detail');
+            const outcome = detail.querySelector('.registration-outcome');
+            const header = panel.querySelector('h4').getBoundingClientRect();
+            return (outcome.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+                && header.top >= detail.getBoundingClientRect().top
+                && header.bottom <= detail.getBoundingClientRect().bottom
+                && detail.scrollTop === 0;
+        }""")
+        if screenshots:
+            page.locator(".dossier").scroll_into_view_if_needed()
+            page.screenshot(path=screenshots / "registration-result-first-desktop.png")
+        desktop_size = page.viewport_size
+        page.set_viewport_size({"width": 390, "height": 844})
+        row("changes-after-selection").click()
+        expect(detail.get_by_role("button", name="认可", exact=True)).to_be_in_viewport()
+        expect(reports.get_by_role("heading", name="结果上报记录")).to_be_in_viewport()
+        if screenshots:
+            page.screenshot(path=screenshots / "registration-result-review-mobile.png")
+        page.set_viewport_size(desktop_size)
         expect(table.locator("time")).to_have_count(2)
         expect(table.locator("time").nth(0)).to_have_attribute(
             "datetime", v2_ledger.timestamp(correction["verification"]["occurred_at"]))
@@ -638,9 +678,11 @@ def verify_outcome_filter(browser, expect, root, screenshots=None):
         expect(values.nth(1).get_by_role("cell", name="未记录 入账身份 · source", exact=True)).to_be_visible()
         expect(reports.get_by_role("button", name="加载更多结果记录")).to_be_hidden()
         page.unroute(direct_path)
+        detail.locator("summary", has_text=re.compile(r"^登记历史$")).click()
         detail.get_by_label("查看修订").fill("1")
         detail.get_by_role("button", name="读取版本").click()
         expect(target.get_by_text("暂无结果", exact=True)).to_be_visible()
+        expect(target.get_by_role("heading", name="所见版本的目标结果")).to_be_visible()
         expect(target.get_by_text("独立核验", exact=False)).to_have_count(0)
         expect(reports.get_by_role("status")).to_have_text("暂无结果上报记录。")
 
@@ -662,6 +704,7 @@ def verify_outcome_filter(browser, expect, root, screenshots=None):
         status.select_option("unknown")
         submit.click()
         expect(rows).to_have_count(1)
+        expect(row("archived-unknown")).to_contain_text("已上报 1 条")
         row("archived-unknown").click()
         expect(target.get_by_text("未核实", exact=True)).to_be_visible()
         expect(target.get_by_text("原登记回执", exact=False)).to_be_visible()
@@ -696,6 +739,10 @@ def verify_outcome_filter(browser, expect, root, screenshots=None):
         expect(table.get_by_text("未核实", exact=True)).to_be_visible()
         expect(table.get_by_text("未达成", exact=True)).to_have_count(0)
         page.set_viewport_size({"width": 390, "height": 844})
+        row("changes-after-selection").click()
+        expect(reports.get_by_role("heading", name="结果上报记录")).to_be_in_viewport()
+        if screenshots:
+            page.screenshot(path=screenshots / "registration-result-first-mobile.png")
         table.locator("summary").click()
         expect(table.get_by_text("cover-r1", exact=True)).to_be_visible()
         assert table.locator(".result-report-values").evaluate("row => getComputedStyle(row).display") == "grid"

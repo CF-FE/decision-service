@@ -17,8 +17,8 @@ from .v2_auth import require_audit_read, require_project
 from .v2_cases import verify_case_reference
 from .v2_metrics import summarize
 from .v2_outcome_projection import RegistrationOutcomeStatus, registration_outcomes
-from .v2_result_reports import result_reports
 from .v2_registration_archive import ARCHIVED_REGISTRATION_SQL, REGISTRATION_ARCHIVE_SCHEMA
+from .v2_result_reports import add_result_report_counts, result_reports
 from .v2_review_opinions import ReviewOpinion, latest_review_opinions
 
 Kind = Literal["application", "result"]
@@ -647,6 +647,7 @@ class V2Ledger:
                     break
                 items.append(item)
             self._add_review_opinions(conn, caller, project_id, items, opinions=opinions)
+            add_result_report_counts(conn, items)
             if archive_window is not None:
                 page = self._archive_page(conn, [project_id], archive_window, archive_as_of or as_of)
         return {"items": items, "next_cursor": next_cursor, "as_of": as_of, **page}
@@ -712,6 +713,7 @@ class V2Ledger:
             for project in dict.fromkeys(item["project_id"] for item in items):
                 self._add_review_opinions(conn, caller, project, [item for item in items if item["project_id"] == project],
                                           opinions=project_opinions.get(project))
+            add_result_report_counts(conn, items)
             page = self._archive_page(conn, projects, archive_window, archive_as_of or as_of)
         return {"items": items, "next_cursor": next_cursor, "as_of": as_of, **page}
 

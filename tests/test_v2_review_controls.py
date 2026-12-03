@@ -35,12 +35,17 @@ def client(tmp_path, *, assigned=False, archive_reader=False):
 
 
 def register(http, key, scene, *, project=PROJECT, revision=1, kind="exercise", registered_at=None,
-             recheck_at=None):
+             recheck_at=None, result_outcome=None):
     reg = example(registration_id=key, scene_id=scene, origin=None, revision=revision, sample_kind=kind,
                   subject_ref={"task_id": key, "unit_id": "unit", "unit_id_source": "adapter"})
     reg["node"]["recheck_at"] = recheck_at or ("2099-12-02T00:00:00Z" if revision == 2 else None)
     if registered_at is not None:
         reg["registered_at"] = registered_at
+    if result_outcome is not None:
+        [expected] = [event for event in reg["expected_events"] if event["kind"] == "result"]
+        reg["result"] = {"event_id": expected["event_id"], "revision": 1, "observed_at": reg["registered_at"],
+                         "artifact_version": reg["artifact_version"], "goal_id": reg["goal"]["goal_id"],
+                         "outcome": result_outcome, "evidence_refs": ["fixture://result"]}
     response = http.post(f"/v2/projects/{project}/registrations", headers=auth("producer"), json=reg)
     return response.raise_for_status().json()["registration"]
 
@@ -315,23 +320,29 @@ def test_global_archive_pagination_keeps_same_id_in_distinct_projects_and_restri
     path = "/v2/archived-registrations"
     with client(tmp_path, archive_reader=True) as http:
         for project in ("p", "q", "r", "s"):
-            register(http, "same", "Cover.X", project=project, registered_at="2026-12-01T12:00:00Z")
+            register(http, "same", "Cover.X", project=project, registered_at="2026-12-01T12:00:00Z",
+                     result_outcome="pending" if project in ("q", "r") else None)
         register(http, "older", "Cover.X", registered_at="2026-11-30T12:00:00Z")
         register(http, "now", "Cover.X", registered_at="2026-12-08T12:00:00Z")
         opinion(http, "same", "approve", "归档原意见", op="approved-archive").raise_for_status()
         assert http.get(path).status_code == 401
-        page_params = {"limit": 1, "scene_query": "  COVER. ", "outcome_status": "no_result"}
+        page_params = {"limit": 1, "scene_query": "  COVER. "}
         found = []
         while True:
             page = http.get(path, headers=headers, params=page_params).raise_for_status().json()
             [item] = page["items"]
-            assert item["outcome_status"] == "no_result" and item["outcome_source"] is None
-            found.append((item["project_id"], item["registration_id"], item.get("review_opinion")))
+            found.append((item["project_id"], item["registration_id"], item.get("review_opinion"),
+                          item["result_report_count"]))
             page_params["cursor"] = page["next_cursor"]
             page_params["archive_as_of"] = page["archive_as_of"]
             if not page_params["cursor"]:
                 break
-        assert found == [("s", "same", None), ("r", "same", None), ("p", "same", "approve"), ("p", "older", None)]
+        assert found == [("s", "same", None, 0), ("r", "same", None, 1),
+                         ("p", "same", "approve", 0), ("p", "older", None, 0)]
+        without_reports = http.get(path, headers=headers, params={"outcome_status": "no_result"}).raise_for_status().json()
+        assert [(x["project_id"], x["registration_id"], x["result_report_count"]) for x in without_reports["items"]] == [
+            ("s", "same", 0), ("p", "same", 0), ("p", "older", 0),
+        ]
         approved = http.get(path, headers=headers, params={"review_status": "approve"}).raise_for_status().json()
         assert [(x["project_id"], x["registration_id"]) for x in approved["items"]] == [("p", "same")]
         assert http.get(path, headers=headers, params={"cursor": "q:same"}).status_code == 400

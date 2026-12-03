@@ -83,26 +83,67 @@ def _source_fields(provenance):
     }
 
 
+_FIRST_REGISTRATION_RECEIPTS = """
+    SELECT registered.project_id, registered.registration_id,
+           min(registered.revision) AS first_revision
+    FROM requested
+    CROSS JOIN v2_registration_revisions AS registered
+    WHERE (registered.project_id, registered.registration_id) = (requested.project_id, requested.registration_id)
+      AND registered.revision <= requested.revision
+      AND json_type(registered.body, '$.result') = 'object'
+    GROUP BY registered.project_id, registered.registration_id,
+             json_extract(registered.body, '$.result.event_id'), json_extract(registered.body, '$.result.revision')
+"""
+
+
+def add_result_report_counts(conn, items):
+    """Count the same history as latest detail for the authorized page rows."""
+    if not items:
+        return
+    requested = [[item["project_id"], item["registration_id"], item["revision"]] for item in items]
+    counts = {(row["project_id"], row["registration_id"]): row["total"] for row in conn.execute(f"""
+        WITH requested(project_id, registration_id, revision) AS (
+            SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]')
+            FROM json_each(?)
+        ),
+        first_receipts AS ({_FIRST_REGISTRATION_RECEIPTS}),
+        report_counts(project_id, registration_id, total) AS (
+            SELECT project_id, registration_id, count(*)
+            FROM first_receipts
+            GROUP BY project_id, registration_id
+            UNION ALL
+            SELECT target.project_id, target.registration_id, count(*)
+            FROM requested
+            CROSS JOIN v2_decision_outcome_targets AS target
+            CROSS JOIN v2_decision_outcome_observations AS observation
+            WHERE (target.project_id, target.registration_id) = (requested.project_id, requested.registration_id)
+              AND (observation.project_id, observation.registration_id) = (target.project_id, target.registration_id)
+            GROUP BY target.project_id, target.registration_id
+        )
+        SELECT project_id, registration_id, sum(total) AS total
+        FROM report_counts
+        GROUP BY project_id, registration_id
+    """, (canonical(requested),))}
+    for item in items:
+        item["result_report_count"] = counts.get((item["project_id"], item["registration_id"]), 0)
+
+
 def _registration_reports(conn, key, registration, revision, has_target):
     current = registration["result"]
-    rows = conn.execute("""
-        WITH first_receipts AS (
-            SELECT min(revision) AS first_revision
-            FROM v2_registration_revisions
-            WHERE project_id = ? AND registration_id = ? AND revision <= ?
-              AND json_type(body, '$.result') = 'object'
-            GROUP BY json_extract(body, '$.result.event_id'), json_extract(body, '$.result.revision')
-        )
+    rows = conn.execute(f"""
+        WITH requested(project_id, registration_id, revision) AS (VALUES (?, ?, ?)),
+             first_receipts AS ({_FIRST_REGISTRATION_RECEIPTS})
         SELECT registered.revision, registered.received_at,
                json_extract(registered.body, '$.result') AS result,
                reporter.caller_scope
         FROM first_receipts
         JOIN v2_registration_revisions AS registered
           ON (registered.project_id, registered.registration_id, registered.revision)
-           = (?, ?, first_receipts.first_revision)
+           = (first_receipts.project_id, first_receipts.registration_id, first_receipts.first_revision)
         LEFT JOIN v2_registration_result_reporters AS reporter
-          USING (project_id, registration_id, revision)
-    """, (*key, revision, *key))
+          ON (reporter.project_id, reporter.registration_id, reporter.revision)
+           = (registered.project_id, registered.registration_id, registered.revision)
+    """, (*key, revision))
     for row in rows:
         result = json.loads(row["result"])
         yield {
