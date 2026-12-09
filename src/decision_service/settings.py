@@ -7,6 +7,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import AfterValidator, AnyHttpUrl, AwareDatetime, BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, StrictBool, StringConstraints, field_validator, model_validator
 
+from .t5_policy import INSTANCE_PATTERN
 from .workspace_directory import load_appointments, load_directory, project_uuid
 
 Name = Annotated[str, StringConstraints(min_length=1, strip_whitespace=False, pattern=r"\S")]
@@ -56,10 +57,10 @@ class ConfidentialOAuthClient(BaseModel):
     redirect_uri: AnyHttpUrl
     client_secret_file: Path
     enabled: StrictBool = False
+    t5_workspace_only: StrictBool = False
     project_id: Annotated[str, AfterValidator(project_uuid)] | None = None
     permissions: ApprovalGrants | None = None
-    project_grants: Annotated[dict[Annotated[str, AfterValidator(project_uuid)], ApprovalGrants],
-                              Field(min_length=1)] | None = None
+    project_grants: dict[Annotated[str, AfterValidator(project_uuid)], ApprovalGrants] | None = None
 
     @model_validator(mode="after")
     def validate_credentials(self) -> Self:
@@ -71,15 +72,23 @@ class ConfidentialOAuthClient(BaseModel):
 
     @model_validator(mode="after")
     def validate_project_grants(self) -> Self:
+        if self.t5_workspace_only:
+            if self.project_id is not None or self.permissions is not None or self.project_grants:
+                raise ValueError("workspace-only T5 witnesses cannot hold static project permissions")
+            return self
         if self.project_grants is None:
             if self.project_id is None:
                 raise ValueError("confidential OAuth requires project_id or project_grants")
         elif self.project_id is not None or self.permissions is not None:
             raise ValueError("project_grants cannot be combined with project_id or permissions")
+        elif not self.project_grants:
+            raise ValueError("project_grants must contain at least 1 item")
         return self
 
     @property
     def grants_by_project(self) -> dict[str, list[ApprovalPermission]]:
+        if self.t5_workspace_only:
+            return {}
         if self.project_grants is not None:
             return self.project_grants
         assert self.project_id is not None  # Guaranteed by validate_project_grants.
@@ -235,6 +244,20 @@ class ApprovalPilotRequest(BaseModel):
     write_enabled: StrictBool = True
 
 
+T5InstanceID = Annotated[str, StringConstraints(pattern=INSTANCE_PATTERN)]
+
+
+class T5RelaySettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    instance_id: T5InstanceID
+    enabled: StrictBool = False
+
+
+class T5WorkspaceRelaySettings(T5RelaySettings):
+    excluded_projects: list[Annotated[str, AfterValidator(project_uuid)]] = Field(default_factory=list)
+
+
 class ApprovalProjectSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -248,6 +271,8 @@ class ApprovalProjectSettings(BaseModel):
     private_http: ApprovalPrivateHTTP | None = None
     pilot_request: ApprovalPilotRequest | None = None
     pilot_requests: Annotated[list[ApprovalPilotRequest], Field(min_length=1)] | None = None
+    t5_relay: T5RelaySettings | None = None
+    t5_project_class: Literal["formal", "validation", "test", "archived"] | None = None
 
     _workspace_uuid = field_validator("workspace_id")(project_uuid)
 
@@ -319,6 +344,10 @@ class Settings(BaseModel):
     decision_outcome_report_attesters: tuple[DecisionOutcomeReportAttester, ...] = ()
     managed_poll: ManagedPollSettings = Field(default_factory=ManagedPollSettings)
     approval_projects: dict[str, ApprovalProjectSettings] = Field(default_factory=dict)
+    t5_relay_workspaces: dict[Annotated[str, AfterValidator(project_uuid)], T5WorkspaceRelaySettings] = Field(
+        default_factory=dict
+    )
+    t5_relay_policy_file: Path | None = None
     # Browser exchange credentials are separate from program and OAuth identities.
     v2_web_logins: dict[Name, Caller] = Field(default_factory=dict, repr=False)
     workspace_web_review: WorkspaceWebReviewSettings | None = None
@@ -359,6 +388,13 @@ class Settings(BaseModel):
                 if (len(tokens) != 1 or not tokens[0].startswith("mds_") or len(tokens[0]) < 50
                         or (self.github_oauth and opener in self.github_oauth.principals.values())):
                     raise ValueError("approval pilot requires an existing dedicated program identity")
+        if self.t5_relay_policy_file is not None:
+            if not self.t5_relay_policy_file.is_absolute() or ".." in self.t5_relay_policy_file.parts:
+                raise ValueError("T5 relay policy file must be an absolute path")
+            if self.t5_relay_workspaces or any(
+                    project.t5_relay is not None or project.t5_project_class is not None
+                    for project in self.approval_projects.values()):
+                raise ValueError("inline and file-backed T5 policy cannot be combined")
         approval_scopes = {caller.caller_scope for caller in self.callers.values()
                            if any(permission.startswith("approval_")
                                   for grants in caller.v2_grants.values() for permission in grants)}

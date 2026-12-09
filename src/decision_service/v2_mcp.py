@@ -9,7 +9,9 @@ from .errors import APIError
 from .models import StrictModel
 from .settings import Name
 from .storage import canonical
-from .v2_approvals import APPROVAL_PERMISSIONS, ApprovalConnectionInput, LookupInput, OpenInput, ReplyInput, invalid_fields
+from .v2_approvals import (
+    APPROVAL_PERMISSIONS, ApprovalConnectionInput, LookupInput, OpenInput, ReplyInput, T5EnrollmentInput, invalid_fields,
+)
 from .v2_audit_models import AuditAdvance, AuditOpen, Ref, Revision
 from .v2_ledger import RegistrationID
 from .v2_managed_poll import ManagedPoll, ManagedPollInput
@@ -75,6 +77,10 @@ class V2Tools:
         self.settings = settings
         self.approvals = approvals
         if approvals is not None:
+            self._add("get_t5_enrollment", T5EnrollmentInput, approvals.t5_enrollment,
+                      ("project_id",), {"t5_enrollment"},
+                      "Read the effective T5 relay enrollment for a verified project, workspace and instance. "
+                      "Requires the existing approval-open and approval-read permissions on that project.")
             self._add("get_approval_connection", ApprovalConnectionInput, approvals.approval_connection,
                       (), {"approval_connection"},
                       "Read this verified confidential connection's identity and approval permissions for project_id. "
@@ -174,7 +180,9 @@ class V2Tools:
         try:
             data = model.model_validate_json(canonical(arguments))
         except ValidationError as exc:
-            fields = invalid_fields(exc.errors()) if grants & APPROVAL_PERMISSIONS or name == "get_approval_connection" else {}
+            fields = invalid_fields(exc.errors()) if (
+                grants & APPROVAL_PERMISSIONS or name in {"get_approval_connection", "get_t5_enrollment"}
+            ) else {}
             raise APIError("invalid_request", **fields) from None
         except (ValueError, UnicodeError):
             raise APIError("invalid_request") from None

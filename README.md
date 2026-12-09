@@ -106,3 +106,13 @@ curl -fsS 'http://127.0.0.1:8765/v1/decisions?request_id=demo-1' \
 - v1 的协议、Herdr 和结果回收。[v1 架构](docs/architecture.md) · [结果及反馈语义](docs/outcome-feedback.md) · [实现分工与阶段路线](docs/implementation-plan.md) · [路线图](docs/roadmap.md)
 - 生产取证和试点。[历史运行证据与待验证事项](docs/evidence-and-open-questions.md) · [Hindsight 集成](docs/hindsight-integration.md) · [上游拒答与能力边界](docs/hindsight-decision-models.md)
 - 决策过程。[讨论记录](docs/discussion-record.md) · [ADR-001 共享服务](docs/decisions/001-shared-decision-service.md) · [ADR-002 首版与 SQLite](docs/decisions/002-mvp-deliverables-and-sqlite.md) · [ADR-003 v2 审计草案](docs/decisions/003-project-decision-audit-loop.md) · [ADR-004 受管轮询草案](docs/decisions/004-managed-dot-poll-mcp.md)
+
+### T5 标准请示有效范围
+
+经办身份可用 get_t5_enrollment 查询原卡对应的 project_id、workspace_id、instance_id。只有在该项目同时获 approval_open 和 approval_read 时才返回最小经办范围。项目不明、试点、排除、无核证资格或不可核实的配置均不放行。该查询不签发业务批准。
+
+宿主通过 t5_relay_policy_file 指向受保护的原登记，不能和内联 t5_relay、分类或工作区规则叠加。仅通过受管切换入口在原路由锁内更新，先阻止旧投影写入，再更换登记。工作区继承需可信 formal 分类及已授权工作区规则，不能凭项目名称或负责人继承。新增工作区仍需独立身份、正式审批来源和巡查停写证明。原 G8 逐事项核证职责不变。
+
+### T5.6 工作区委托
+
+T5.5 的 formal 条件只适用于旧 workspaces 规则。新版 t5_relay_policy_file 顶层 workspace_relays 按工作区 UUID 标识单独委托，项目用途不参与判断。原显式登记和禁用优先。核对受信实例、成员和当前经办身份后，get_t5_enrollment 返回 delegation_id 和 eligible_after。工作区标准请求和原资格摘要同事务保存到 v2_approval_requests 与 v2_t5_workspace_approvals。G8 专用原连接 get_approval_connection 支持同时传 workspace_id 与 project_id。仅核证该范围内的逐笔原决定。工作区专用新客户端可用 t5_workspace_only，不需项目列表。旧试点不增加写权。原卡和成员权限缺失时停止，沿原号核查，禁止从信箱推导权限。
