@@ -10,11 +10,15 @@ from fastapi.testclient import TestClient
 from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.auth.oauth_proxy.upstream import AsyncOAuth2Client
 from fastmcp.server.auth.providers.github import GitHubTokenVerifier
+from pydantic import ValidationError
+import pytest
 
 from decision_service.app import create_app
 from decision_service.settings import Settings
 from test_mcp import call, rpc
-from test_v2_approvals import BASE, OPEN, OTHER, PROJECT, REPLY, WORKSPACE, WRITER, approval_settings, native_directory
+from test_v2_approvals import (
+    BASE, OPEN, OTHER, OTHER_ISSUE, PROJECT, REPLY, WORKSPACE, WRITER, approval_settings, native_directory,
+)
 
 PUBLIC = "https://gateway.test/decision-service"
 CALLBACK = "https://chatgpt.com/connector_platform_oauth_redirect"
@@ -26,6 +30,7 @@ CHALLENGE = base64.urlsafe_b64encode(sha256(VERIFIER.encode()).digest()).decode(
 NATIVE_MEMBER = "00000000-0000-4000-8000-000000000021"
 OTHER_MEMBER = "00000000-0000-4000-8000-000000000022"
 MISSING_MEMBER = "00000000-0000-4000-8000-000000000023"
+UNGRANTED_PROJECT = "00000000-0000-4000-8000-000000000024"
 
 
 def setup_oauth(tmp, native):
@@ -150,6 +155,9 @@ def test_confidential_oauth_token_is_bound_to_client_and_github_login(tmp_path, 
             identity, failed = call(client, "get_approval_connection", {}, auth=auth)
             assert not failed and identity == {"caller_scope": "private-g8-fixture", "project_id": PROJECT,
                                                "connection_type": "confidential_oauth", "permissions": ["approval_read"]}
+            assert call(client, "get_approval_connection", {"project_id": PROJECT}, auth=auth) == (identity, False)
+            denied, failed = call(client, "get_approval_connection", {"project_id": OTHER}, auth=auth)
+            assert failed and denied["error"]["code"] == "forbidden_scope"
             assert client.get(BASE + "/not-created", headers=auth).status_code == 404
             assert client.get(BASE.replace(PROJECT, OTHER) + "/not-created", headers=auth).status_code == 403
             other = exchange(client, issue_code(client, CLIENT_ID, CALLBACK, login="other-login")).raise_for_status().json()
@@ -221,7 +229,50 @@ def test_confidential_oauth_token_is_bound_to_client_and_github_login(tmp_path, 
             unbound, failed = call(client, "get_approval_connection", {}, auth=credentials(refresh))
             assert not failed and unbound == identity
             assert client.post(reply_path, headers=credentials(refresh), json=reply).status_code == 403
-        data["github_oauth"]["confidential_clients"][CLIENT_ID]["enabled"] = False
+
+        spec = data["github_oauth"]["confidential_clients"][CLIENT_ID]
+        del spec["project_id"], spec["permissions"]
+        spec["project_grants"] = {PROJECT: ["approval_read"], OTHER: ["approval_read", "approval_attest"]}
+        data["approval_projects"][UNGRANTED_PROJECT] = data["approval_projects"][OTHER].copy()
+        with open_client(data) as client:
+            auth = credentials(refresh)
+            tools = rpc(client, "tools/list", auth=auth).json()["result"]["tools"]
+            schema = next(tool["inputSchema"] for tool in tools if tool["name"] == "get_approval_connection")
+            assert "project_id" in schema["properties"] and "project_id" not in schema.get("required", [])
+            for supplied in ({}, {"project_id": "malformed"}):
+                missing, failed = call(client, "get_approval_connection", supplied, auth=auth)
+                assert failed and missing["error"]["code"] == "invalid_request"
+                assert missing["error"]["fields"] == ["project_id"]
+            denied, failed = call(client, "get_approval_connection", {"project_id": UNGRANTED_PROJECT}, auth=auth)
+            assert failed and denied["error"]["code"] == "forbidden_scope"
+            assert call(client, "get_approval_connection", {"project_id": PROJECT}, auth=auth) == (identity, False)
+            other_connection, failed = call(client, "get_approval_connection", {"project_id": OTHER}, auth=auth)
+            assert not failed and other_connection["project_id"] == OTHER
+            assert other_connection["permissions"] == ["approval_attest", "approval_read"]
+            assert other_connection["approver_directory"]["members"] == [
+                {"approver_id": OTHER_MEMBER, "display_name": "fixture-member", "workspace_role": "member"},
+            ]
+            original, failed = call(client, "get_approval_request", {"project_id": PROJECT, "request_id": "isolated-1"},
+                                    auth=auth)
+            assert not failed and original == accepted
+            missing, failed = call(client, "get_approval_request", {"project_id": OTHER, "request_id": "isolated-1"},
+                                   auth=auth)
+            assert failed and missing["error"]["code"] == "not_found"
+
+            other_open = {**OPEN, "issue_ref": OTHER_ISSUE, "request_id": "isolated-other"}
+            assert client.post(BASE.replace(PROJECT, OTHER), headers=WRITER, json=other_open).is_success
+            denied, failed = call(client, "record_approval_reply", {"project_id": PROJECT, "request_id": "isolated-1",
+                                                                    **reply}, auth=auth)
+            assert failed and denied["error"]["code"] == "forbidden_scope"
+            other_reply = {**reply, "approver_id": OTHER_MEMBER, "reply_ref": "dot:isolated:dm-7:message-24"}
+            other_approved, failed = call(client, "record_approval_reply",
+                                          {"project_id": OTHER, "request_id": "isolated-other", **other_reply}, auth=auth)
+            assert not failed and other_approved["status"] == "approved" and other_approved["project_id"] == OTHER
+            denied, failed = call(client, "get_approval_request",
+                                  {"project_id": UNGRANTED_PROJECT, "request_id": "isolated-other"}, auth=auth)
+            assert failed and denied["error"]["code"] == "forbidden_scope"
+
+        spec["enabled"] = False
         with open_client(data) as client:
             assert client.get("/.well-known/oauth-authorization-server/decision-service").json()[
                 "token_endpoint_auth_methods_supported"
@@ -234,3 +285,22 @@ def test_confidential_oauth_token_is_bound_to_client_and_github_login(tmp_path, 
             assert rpc(client, "tools/list", auth=credentials(refresh)).status_code == 401
             assert rpc(client, "tools/list", auth=credentials(public)).is_success
             assert client.post("/token", data={**form, "client_secret": CLIENT_SECRET}).status_code == 401
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({}, "requires project_id or project_grants"),
+    ({"project_grants": {}}, "at least 1 item"),
+    ({"project_grants": {PROJECT: []}}, "at least 1 item"),
+    ({"project_grants": {"invalid": ["approval_read"]}}, "badly formed hexadecimal UUID string"),
+    ({"project_grants": {PROJECT: ["register"]}}, "approval_attest"),
+    ({"project_grants": {UNGRANTED_PROJECT: ["approval_read"]}}, "configured approval project"),
+    ({"project_id": PROJECT, "project_grants": {OTHER: ["approval_read"]}}, "cannot be combined"),
+    ({"permissions": ["approval_read"], "project_grants": {OTHER: ["approval_read"]}}, "cannot be combined"),
+])
+def test_confidential_oauth_project_grants_validate_before_startup(tmp_path, changes, message):
+    data = setup_oauth(tmp_path, ("http://127.0.0.1:9000",))
+    spec = data["github_oauth"]["confidential_clients"][CLIENT_ID]
+    del spec["project_id"]
+    spec.update(changes)
+    with pytest.raises(ValidationError, match=message):
+        Settings.model_validate(data)

@@ -9,6 +9,7 @@ Decision Service 将已冻结的请示和获授权核证者转达的私聊答复
 | `open_approval_request` | `project_id`、`request_id`、`issue_ref`、`scope` | `POST /v2/projects/{project_id}/approvals`，正文为 `request_id`、`issue_ref`、`scope` |
 | `record_approval_reply` | `project_id`、`request_id`、`decision`、`approver_id`、`reply_ref` | `POST /v2/projects/{project_id}/approvals/{request_id}/reply`，正文为 `decision`、`approver_id`、`reply_ref` |
 | `get_approval_request` | `project_id`、`request_id` | `GET /v2/projects/{project_id}/approvals/{request_id}` |
+| `get_approval_connection` | `project_id`，单项目专属连接可省略 | 专属连接 MCP 只读工具 |
 
 - `project_id` 使用 Multica 项目 UUID。`request_id` 在本服务全局唯一，由发起者先分配，建议使用 UUID。接受 1–200 个 ASCII 字符，首位为字母或数字，后续还可用 `._:-`。
 - `issue_ref` 采用 `<web_origin>/<workspace_slug>/issues/<标识或 UUID>[#comment-<评论 UUID>]`。卡号用原生标识的大小写。已有具体请示评论时传完整评论链接。打开请示后始终复用原链接和 scope。
@@ -51,9 +52,11 @@ Decision Service 将已冻结的请示和获授权核证者转达的私聊答复
 
 同一 GitHub 登录可另配一个预注册机密客户端。保留原 `github_oauth.principals`，在 `github_oauth.confidential_clients` 中按新生成的 `decision-private-` 客户端 ID 登记 `github_principal`、独立的 `caller_scope`、试点 `project_id`、精确的 HTTPS `redirect_uri`、服务侧 `client_secret_file` 和 `permissions`。生产密钥通过独立的 systemd 凭据文件注入。新连接默认 `enabled=false`，初始权限为 `approval_read`。现有 DCR 继续使用公共客户端方式。
 
+需要让同一专属连接访问多个已获准项目时，用 `project_grants` 取代该客户端的 `project_id` 和 `permissions`。映射键是已在 `approval_projects` 配置的原生项目 UUID，每个键显式配置本项目的权限列表。项目目录发现与负责人任命只确定项目和登记者。使用原登记器接入时，先核对目标项目归属、原生目录凭据和现任 Agent 的 `register`，待该项目审批写入启用后，由具备发起权的原身份通过 `open_approval_request` 登记原请示评论和冻结范围。专属连接的核证权限和批准人范围按项目核验后另行启用。[原生 Agent 负责人登记授权](dot-worker.md#原生-agent-负责人登记授权)
+
 持有者在私有 MCP 连接中选择预注册 OAuth，使用独立 Client ID、通过安全通道取得的 Client Secret，以及 `client_secret_post`。从管理页拿到实际回调并精确登记，才启用该客户端。授权使用现有发行者、资源地址和 S256 PKCE。服务在换取及刷新时通过 SDK 校验客户端密钥，且使用独立签名域签发该客户端的下游令牌。只有通过签名、发行者及受众校验的专属令牌与配置的 GitHub 登录同时匹配，才取得独立项目身份。[ChatGPT OAuth 回调与客户端注册](https://developers.openai.com/plugins/build/auth#redirect-url)
 
-目标私聊调用只读工具 `get_approval_connection`，读回独立 `caller_scope`、`connection_type=confidential_oauth`、项目 UUID 和当前审批权限。这一步不需要任何请示。仅在目标会话验明独立连接后，给该客户端增加审批核证权限并确认项目批准人范围。
+目标私聊调用只读工具 `get_approval_connection`，读回独立 `caller_scope`、`connection_type=confidential_oauth`、项目 UUID 和当前审批权限。多项目连接须传原请示的 `project_id`，省略时返回带 `project_id` 的 `invalid_request`，项目未授权时返回 `forbidden_scope`。接入多项目之前，在实际目标会话刷新 MCP 工具定义并验证带项目的只读调用。仅在目标会话验明独立连接后，给该客户端增加目标项目的审批核证权限并确认项目批准人范围。
 
 启用项目核证后，同一个工具还返回 `approver_directory`。条目来自受信 Multica 实例的工作区成员目录，并按当前项目的 `approver_ids` 过滤。每条含原生 `approver_id`，目录提供时还显示成员名和工作区角色。目录引用可在同一实例和工作区复用。每个项目的批准人与见证授权分别配置。
 
@@ -101,6 +104,10 @@ G8 收到答复后，从原私聊核实实际发送者，再用目录中的对�
 `web_origin` 是原卡链接使用的实例地址。`api_origin` 是服务端固定读取地址，默认支持 HTTPS 和本机环回 HTTP。每个项目可复用同实例的凭据文件。文件应由服务账号读取，凭据须能读取该原生工作区和项目。新卡由原生目录实时核对，管理员无需逐卡配置。服务向固定地址发送工作区 UUID，对照 Issue 详情的项目和工作区。评论链接另查该 Issue 的线程并匹配存活的评论 ID。首次记答前按冻结的原生卡 UUID 再核一次。项目允许的 `approver_ids` 由服务配置管理，私聊答复的见证事实取自获授权的核证身份。[Multica Issue 查找与详情](https://github.com/multica-ai/multica/blob/cb190810a659c1a61c4a86d9f6ecfc9df4b086d8/server/internal/handler/issue.go#L1097) · [原生评论入口](https://github.com/multica-ai/multica/blob/cb190810a659c1a61c4a86d9f6ecfc9df4b086d8/server/internal/handler/comment.go#L330)
 
 关闭新写入时保留试点项目配置，将 `write_enabled` 设为 `false` 后重启服务。保留 SQLite 文件及当前项目读、审计、登记或显式审批读取授权，即可沿原号对账。生产执行端按本项目既有撤销规则和消费开关处理在途记录。
+
+需要限定到单笔的受控试点时，可在项目审批配置设置 `pilot_request`，将 `request_id`、原父评论的 `issue_ref`、完整冻结 `scope` 和 `opened_by` 固定为同一笔。发起及原号查回使用 `opened_by` 指定的现有独立程序身份，审批核证继续使用目标项目显式获得 `approval_attest` 的身份。该项目的通用登记、审计权限不继承审批操作。关闭项目写入后继续保留该绑定和具名读取，以便查回原回执。
+
+同项目追加受控试点时，用 `pilot_requests` 列表取代 `pilot_request`，保留旧条目的全部冻结字段，在该条目设 `write_enabled: false` 以保留原号读取并关闭其写入。新旧条目逐笔匹配原请示号，原发起身份保有各自条目的读取权限。项目级写开关同时约束整个列表。
 
 ### Vultr 到腾讯 Multica 的现网接入
 

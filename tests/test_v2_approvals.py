@@ -223,6 +223,59 @@ def test_approval_rejects_untrusted_scope_and_conflicts(tmp_path, native):
         assert client.get(BASE + "/isolated-2", headers=READER).json()["status"] == "pending"
 
 
+def test_approval_pilot_freezes_one_request_without_a_project_registration_grant(tmp_path, native):
+    data = approval_settings(tmp_path, native).model_dump()
+    opener = f"multica-agent-{CURRENT_LEAD}"
+    data["callers"][CURRENT_TOKEN] = {"caller_scope": opener, "project_ids": [], "bank_ids": [], "v1_enabled": False}
+    data["approval_projects"][PROJECT]["pilot_request"] = {**OPEN, "opened_by": opener}
+    with approval_client(Settings.model_validate(data)) as client:
+        assert set(tool_info(client, CURRENT_AUTH)) == {"open_approval_request", "get_approval_request"}
+        assert client.post(BASE, headers=WRITER, json=OPEN).status_code == 403
+        assert client.post(BASE, headers=WRITER, json={**OPEN, "request_id": "isolated-2"}).status_code == 403
+        assert client.post(BASE, headers=READER, json=OPEN).status_code == 403
+
+        for field, value in (("request_id", "other"), ("issue_ref", ISSUE), ("scope", "未授权范围")):
+            denied, failed = call(client, "open_approval_request", {"project_id": PROJECT, **OPEN, field: value},
+                                  auth=CURRENT_AUTH)
+            assert failed and denied["error"]["code"] == "forbidden_scope"
+            assert denied["error"]["field"] == field
+        result, failed = call(client, "open_approval_request", {"project_id": PROJECT, **OPEN}, auth=CURRENT_AUTH)
+        assert not failed and result["status"] == "pending" and result["opened_by"] == opener
+        assert client.post(BASE, headers=CURRENT_AUTH, json=OPEN).json() == result
+        assert client.get(BASE + "/other", headers=CURRENT_AUTH).status_code == 403
+        assert client.post(BASE + "/other/reply", headers=WRITER, json=REPLY).status_code == 403
+        assert client.post(BASE + "/isolated-1/reply", headers=CURRENT_AUTH, json=REPLY).status_code == 403
+        original = client.post(BASE + "/isolated-1/reply", headers=WRITER, json=REPLY).json()
+        assert original["status"] == "approved"
+        assert client.get(BASE + "/isolated-1", headers=CURRENT_AUTH).json() == original
+
+        # The other project retains its ordinary approval policy.
+        assert client.post(BASE.replace(PROJECT, OTHER), headers=WRITER,
+                           json={**OPEN, "request_id": "other-request", "issue_ref": OTHER_ISSUE}).is_success
+
+    next_opener = f"multica-agent-{NEXT_LEAD}"
+    data["callers"][NEXT_TOKEN] = {"caller_scope": next_opener, "project_ids": [], "bank_ids": [], "v1_enabled": False}
+    policy = data["approval_projects"][PROJECT]
+    closed = {**policy.pop("pilot_request"), "write_enabled": False}
+    next_request = {**OPEN, "request_id": "isolated-next", "scope": "原范围限定一次签收"}
+    policy["pilot_requests"] = [closed, {**next_request, "opened_by": next_opener}]
+    with approval_client(Settings.model_validate(data)) as client:
+        assert tool_info(client, CURRENT_AUTH) == {"get_approval_request": {"project_id", "request_id"}}
+        assert client.get(BASE + "/isolated-1", headers=CURRENT_AUTH).json() == original
+        assert client.get(BASE + "/isolated-1", headers=WRITER).json() == original
+        assert client.get(BASE + "/isolated-1", headers=NEXT_AUTH).status_code == 403
+        assert client.get(BASE + "/isolated-next", headers=CURRENT_AUTH).status_code == 403
+        assert client.post(BASE + "/isolated-1/reply", headers=WRITER, json=REPLY).status_code == 403
+        assert client.post(BASE, headers=NEXT_AUTH, json=OPEN).status_code == 403
+
+        result = client.post(BASE, headers=NEXT_AUTH, json=next_request).raise_for_status().json()
+        assert result["status"] == "pending" and result["opened_by"] == next_opener
+        assert client.get(BASE + "/isolated-next", headers=WRITER).json() == result
+        assert client.post(BASE + "/isolated-next/reply", headers=WRITER,
+                           json={**REPLY, "reply_ref": "dot:isolated:dm-7:message-next"}).json()["status"] == "approved"
+        assert client.get(BASE + "/isolated-1", headers=WRITER).json() == original
+
+
 def test_no_approval_write_without_trusted_project_configuration(tmp_path, native):
     with approval_client(approval_settings(tmp_path, native, configured=False)) as client:
         assert "open_approval_request" not in tool_info(client, WRITER)

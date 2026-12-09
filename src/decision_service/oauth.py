@@ -184,10 +184,10 @@ class DecisionOAuth:
                 redirect_uris=[AnyUrl(str(spec.redirect_uri))], grant_types=["authorization_code", "refresh_token"],
                 response_types=["code"], application_type="web", scope="read:user",
             )
+            grants = spec.grants_by_project
             self.confidential_callers[downstream_id] = (
-                spec.github_principal, Caller(caller_scope=spec.caller_scope, project_ids=[spec.project_id],
-                                              bank_ids=[], v1_enabled=False,
-                                              v2_grants={spec.project_id: spec.permissions}),
+                spec.github_principal, Caller(caller_scope=spec.caller_scope, project_ids=list(grants),
+                                              bank_ids=[], v1_enabled=False, v2_grants=grants),
             )
         storage = FernetEncryptionWrapper(
             BoundedOAuthFileTreeStore(state_dir, OAUTH_STORAGE_BYTES, OAUTH_STORAGE_FILES),

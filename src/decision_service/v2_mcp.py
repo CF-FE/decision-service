@@ -9,7 +9,7 @@ from .errors import APIError
 from .models import StrictModel
 from .settings import Name
 from .storage import canonical
-from .v2_approvals import APPROVAL_PERMISSIONS, LookupInput, OpenInput, ReplyInput, invalid_fields
+from .v2_approvals import APPROVAL_PERMISSIONS, ApprovalConnectionInput, LookupInput, OpenInput, ReplyInput, invalid_fields
 from .v2_audit_models import AuditAdvance, AuditOpen, Ref, Revision
 from .v2_ledger import RegistrationID
 from .v2_managed_poll import ManagedPoll, ManagedPollInput
@@ -75,8 +75,10 @@ class V2Tools:
         self.settings = settings
         self.approvals = approvals
         if approvals is not None:
-            self._add("get_approval_connection", NoInput, approvals.approval_connection, (), {"approval_connection"},
-                      "Read this verified confidential connection's identity and project approval permissions. "
+            self._add("get_approval_connection", ApprovalConnectionInput, approvals.approval_connection,
+                      (), {"approval_connection"},
+                      "Read this verified confidential connection's identity and approval permissions for project_id. "
+                      "You may omit project_id for a single-project connection. "
                       "Project witnesses also receive authorized Multica member references from the native directory.")
             self._add("open_approval_request", OpenInput, approvals.open, ("project_id",), {"approval_open"},
                       "Freeze a project approval request before asking for a private reply.", write=True)
@@ -172,7 +174,7 @@ class V2Tools:
         try:
             data = model.model_validate_json(canonical(arguments))
         except ValidationError as exc:
-            fields = invalid_fields(exc.errors()) if grants & APPROVAL_PERMISSIONS else {}
+            fields = invalid_fields(exc.errors()) if grants & APPROVAL_PERMISSIONS or name == "get_approval_connection" else {}
             raise APIError("invalid_request", **fields) from None
         except (ValueError, UnicodeError):
             raise APIError("invalid_request") from None

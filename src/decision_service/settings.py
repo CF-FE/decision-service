@@ -5,14 +5,18 @@ import re
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import AnyHttpUrl, AwareDatetime, BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, StrictBool, StringConstraints, field_validator, model_validator
+from pydantic import AfterValidator, AnyHttpUrl, AwareDatetime, BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, StrictBool, StringConstraints, field_validator, model_validator
 
 from .workspace_directory import load_appointments, load_directory, project_uuid
 
 Name = Annotated[str, StringConstraints(min_length=1, strip_whitespace=False, pattern=r"\S")]
+ApprovalPermission = Literal["approval_open", "approval_attest", "approval_read"]
+ApprovalGrants = Annotated[list[ApprovalPermission], Field(min_length=1)]
+ApprovalRequestID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")]
+ApprovalScope = Annotated[str, StringConstraints(min_length=1, max_length=8192, pattern=r"\S")]
 V2Permission = Literal[
     "register", "read", "review", "audit", "curate",
-    "approval_open", "approval_attest", "approval_read",
+    ApprovalPermission,
 ]
 PRIVATE_OAUTH_PREFIX = "decision-private-"
 
@@ -49,15 +53,13 @@ class ConfidentialOAuthClient(BaseModel):
 
     github_principal: Annotated[str, StringConstraints(pattern=r"^github:[a-z0-9][a-z0-9-]*$")]
     caller_scope: Name
-    project_id: str
     redirect_uri: AnyHttpUrl
     client_secret_file: Path
     enabled: StrictBool = False
-    permissions: list[Literal["approval_open", "approval_attest", "approval_read"]] = Field(
-        default_factory=lambda: ["approval_read"], min_length=1
-    )
-
-    _project_id = field_validator("project_id")(project_uuid)
+    project_id: Annotated[str, AfterValidator(project_uuid)] | None = None
+    permissions: ApprovalGrants | None = None
+    project_grants: Annotated[dict[Annotated[str, AfterValidator(project_uuid)], ApprovalGrants],
+                              Field(min_length=1)] | None = None
 
     @model_validator(mode="after")
     def validate_credentials(self) -> Self:
@@ -66,6 +68,22 @@ class ConfidentialOAuthClient(BaseModel):
                 or "*" in str(url) or not self.client_secret_file.is_absolute()):
             raise ValueError("confidential OAuth requires an exact HTTPS callback and absolute credential file")
         return self
+
+    @model_validator(mode="after")
+    def validate_project_grants(self) -> Self:
+        if self.project_grants is None:
+            if self.project_id is None:
+                raise ValueError("confidential OAuth requires project_id or project_grants")
+        elif self.project_id is not None or self.permissions is not None:
+            raise ValueError("project_grants cannot be combined with project_id or permissions")
+        return self
+
+    @property
+    def grants_by_project(self) -> dict[str, list[ApprovalPermission]]:
+        if self.project_grants is not None:
+            return self.project_grants
+        assert self.project_id is not None  # Guaranteed by validate_project_grants.
+        return {self.project_id: self.permissions or ["approval_read"]}
 
 
 class GitHubOAuthSettings(BaseModel):
@@ -207,6 +225,16 @@ class ApprovalPrivateHTTP(BaseModel):
     _reader_uuid = field_validator("expected_user_id")(project_uuid)
 
 
+class ApprovalPilotRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: ApprovalRequestID
+    issue_ref: Name
+    scope: ApprovalScope
+    opened_by: Name
+    write_enabled: StrictBool = True
+
+
 class ApprovalProjectSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -218,6 +246,8 @@ class ApprovalProjectSettings(BaseModel):
     approver_ids: list[Name] = Field(default_factory=list)
     write_enabled: StrictBool = False
     private_http: ApprovalPrivateHTTP | None = None
+    pilot_request: ApprovalPilotRequest | None = None
+    pilot_requests: Annotated[list[ApprovalPilotRequest], Field(min_length=1)] | None = None
 
     _workspace_uuid = field_validator("workspace_id")(project_uuid)
 
@@ -249,6 +279,21 @@ class ApprovalProjectSettings(BaseModel):
         if not self.token_file.is_absolute():
             raise ValueError("approval token_file must be absolute")
         return self
+
+    @model_validator(mode="after")
+    def validate_pilots(self) -> Self:
+        if self.pilot_request is not None and self.pilot_requests is not None:
+            raise ValueError("pilot_request and pilot_requests are mutually exclusive")
+        pilots = self.configured_pilots
+        if len({pilot.request_id for pilot in pilots}) != len(pilots):
+            raise ValueError("approval pilot request IDs must be unique within a project")
+        return self
+
+    @property
+    def configured_pilots(self) -> tuple[ApprovalPilotRequest, ...]:
+        if self.pilot_request is not None:
+            return (self.pilot_request,)
+        return tuple(self.pilot_requests or ())
 
 
 def load_credentials(data, prefix, fields):
@@ -304,11 +349,16 @@ class Settings(BaseModel):
             if (len(set(private_scopes)) != len(private_scopes) or other_scopes.intersection(private_scopes)
                     or self.github_oauth.client_id.get_secret_value().startswith(PRIVATE_OAUTH_PREFIX)):
                 raise ValueError("confidential OAuth clients require distinct caller identities and client IDs")
-            if any(client.project_id not in self.approval_projects
+            if any(client.grants_by_project.keys() - self.approval_projects.keys()
                    for client in self.github_oauth.confidential_clients.values()):
                 raise ValueError("confidential approval clients require a configured approval project")
-        for project_id in self.approval_projects:
+        for project_id, project in self.approval_projects.items():
             project_uuid(project_id)
+            for opener in {pilot.opened_by for pilot in project.configured_pilots}:
+                tokens = [token for token, caller in self.callers.items() if caller.caller_scope == opener]
+                if (len(tokens) != 1 or not tokens[0].startswith("mds_") or len(tokens[0]) < 50
+                        or (self.github_oauth and opener in self.github_oauth.principals.values())):
+                    raise ValueError("approval pilot requires an existing dedicated program identity")
         approval_scopes = {caller.caller_scope for caller in self.callers.values()
                            if any(permission.startswith("approval_")
                                   for grants in caller.v2_grants.values() for permission in grants)}

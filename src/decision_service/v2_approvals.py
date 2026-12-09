@@ -12,10 +12,8 @@ from pydantic import StringConstraints, field_validator
 
 from .errors import APIError
 from .models import NativeMulticaID, StrictModel
-from .settings import Caller
+from .settings import ApprovalRequestID as RequestID, ApprovalScope as Scope, Caller
 
-RequestID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")]
-Scope = Annotated[str, StringConstraints(min_length=1, max_length=8192, pattern=r"\S")]
 Reference = Annotated[str, StringConstraints(min_length=1, max_length=2048)]
 Decision = Literal["approved", "declined"]
 UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -60,6 +58,10 @@ class OpenInput(OpenApproval):
 
 class ReplyInput(ApprovalReply, LookupInput):
     pass
+
+
+class ApprovalConnectionInput(StrictModel):
+    project_id: NativeMulticaID | None = None
 
 
 def reference(value):
@@ -212,10 +214,15 @@ class Approvals:
     def available_permissions(self, caller):
         return self._permissions(caller, self.policies.keys() | caller.v2_grants.keys())
 
-    def approval_connection(self, caller):
+    def approval_connection(self, caller, *, project_id=None):
         if caller._oauth_client_id is None:
             raise APIError("forbidden_scope")
-        project_id = caller.project_ids[0]
+        if project_id is None:
+            if len(caller.project_ids) != 1:
+                raise APIError("invalid_request", fields=["project_id"])
+            project_id, = caller.project_ids
+        if project_id not in caller.project_ids or project_id not in self.policies:
+            raise APIError("forbidden_scope")
         permissions = self._permissions(caller, {project_id})
         result = {"caller_scope": caller.caller_scope, "connection_type": "confidential_oauth",
                   "project_id": project_id, "permissions": sorted(permissions)}
@@ -241,9 +248,22 @@ class Approvals:
         permissions = set()
         for project_id in project_ids:
             grants = set(caller.v2_grants.get(project_id, ())) if project_id in caller.project_ids else set()
+            policy = self.policies.get(project_id)
+            pilots = policy.configured_pilots if policy is not None else ()
+            if pilots:
+                opener_pilots = [pilot for pilot in pilots if caller._program_authenticated
+                                 and caller._oauth_principal is None and caller.caller_scope == pilot.opened_by]
+                if opener_pilots or "approval_read" in grants:
+                    permissions.add("approval_read")
+                if policy.write_enabled:
+                    if any(pilot.write_enabled for pilot in opener_pilots):
+                        permissions.add("approval_open")
+                    if (policy.approver_ids and "approval_attest" in grants
+                            and any(pilot.write_enabled for pilot in pilots)):
+                        permissions.add("approval_attest")
+                continue
             if "approval_read" in grants:
                 permissions.add("approval_read")
-            policy = self.policies.get(project_id)
             if policy is None:
                 continue
             can_register = "register" in grants or project_id in registrations
@@ -262,13 +282,36 @@ class Approvals:
             raise APIError("forbidden_scope")
         return self.policies[project_id]
 
+    def _require_pilot_request(self, project_id, request_id, *, issue_ref=None, scope=None, opened_by=None,
+                               write=False):
+        policy = self.policies.get(project_id)
+        pilots = policy.configured_pilots if policy is not None else ()
+        if not pilots:
+            return None
+        pilot = next((item for item in pilots if item.request_id == request_id), None)
+        if pilot is None:
+            raise APIError("forbidden_scope", field="request_id")
+        if issue_ref is not None and issue_ref != pilot.issue_ref:
+            raise APIError("forbidden_scope", field="issue_ref")
+        if scope is not None and scope != pilot.scope:
+            raise APIError("forbidden_scope", field="scope")
+        if opened_by is not None and opened_by != pilot.opened_by:
+            raise APIError("forbidden_scope")
+        if write and not pilot.write_enabled:
+            raise APIError("forbidden_scope", field="request_id")
+        return pilot
+
     def open(self, caller, project_id, *, request_id, issue_ref, scope):
         policy = self._write_policy(caller, project_id, "approval_open")
+        self._require_pilot_request(project_id, request_id, issue_ref=issue_ref, scope=scope,
+                                    opened_by=caller.caller_scope, write=True)
 
         def original(conn):
             row = conn.execute("SELECT * FROM v2_approval_requests WHERE request_id=?", (request_id,)).fetchone()
-            if row is not None and (row["project_id"], row["issue_ref"], row["scope"]) != (project_id, issue_ref, scope):
-                raise APIError("input_conflict", field="request_id")
+            if row is not None:
+                if (row["project_id"], row["issue_ref"], row["scope"]) != (project_id, issue_ref, scope):
+                    raise APIError("input_conflict", field="request_id")
+                self._require_pilot_request(project_id, request_id, opened_by=row["opened_by"])
             return row
 
         with self.store.transaction() as conn:
@@ -286,22 +329,30 @@ class Approvals:
                 raise APIError("input_conflict", field="issue_ref")
             return _receipt(row, pending=True)
 
-    @staticmethod
-    def _find(conn, project_id, request_id):
+    def _find(self, conn, project_id, request_id):
+        self._require_pilot_request(project_id, request_id)
         row = conn.execute("SELECT * FROM v2_approval_requests WHERE request_id=? AND project_id=?",
                            (request_id, project_id)).fetchone()
         if row is None:
             raise APIError("not_found", field="request_id")
+        self._require_pilot_request(project_id, request_id, issue_ref=row["issue_ref"], scope=row["scope"],
+                                    opened_by=row["opened_by"])
         return row
 
     def get(self, caller, project_id, request_id):
         if "approval_read" not in self._permissions(caller, {project_id}):
             raise APIError("forbidden_scope")
+        pilot = self._require_pilot_request(project_id, request_id)
+        if pilot is not None and pilot.opened_by != caller.caller_scope:
+            if (project_id not in caller.project_ids
+                    or "approval_read" not in caller.v2_grants.get(project_id, ())):
+                raise APIError("forbidden_scope")
         with self.store.transaction() as conn:
             return _receipt(self._find(conn, project_id, request_id))
 
     def record_reply(self, caller, project_id, request_id, *, decision, approver_id, reply_ref):
         policy = self._write_policy(caller, project_id, "approval_attest")
+        self._require_pilot_request(project_id, request_id, write=True)
         if approver_id not in policy.approver_ids:
             raise APIError("forbidden_scope", field="approver_id")
 
