@@ -12,7 +12,7 @@ from time import time
 
 import pytest
 
-from decision_service import v2_decision_outcomes, v2_ledger
+from decision_service import v2_audit, v2_decision_outcomes, v2_ledger
 from decision_service.app import create_app
 from decision_service.settings import Settings
 from decision_service.storage import canonical
@@ -59,6 +59,7 @@ def cover_review(tmp_path, monkeypatch):
 
     monkeypatch.setattr(v2_decision_outcomes, "now", lambda: current)
     monkeypatch.setattr(v2_ledger, "now", lambda: current)
+    monkeypatch.setattr(v2_audit, "now", lambda: current)
     settings = Settings(
         db_path=tmp_path / "cover-review.sqlite3",
         decision_outcome_pilot={"project_id": PROJECT_ID, "scene_id": "cover.internal_review",
