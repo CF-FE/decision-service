@@ -704,7 +704,7 @@ class ProjectRules:
                 FROM outbox WHERE receipt IS NULL ORDER BY rowid
             """)]
 
-    def flush(self, client, *, retry_feedback=False):
+    def flush(self, client, *, retry_feedback=False, only_site=None):
         """Deliver eligible rows and optionally retry feedback transport failures."""
         base = client.base_url
         if base.scheme not in ("http", "https") or not base.host or base.userinfo or base.query or base.fragment:
@@ -726,8 +726,10 @@ class ProjectRules:
         while True:
             with self.transaction() as conn:
                 pending = conn.execute("""
-                    SELECT work.*, sites.input FROM outbox AS work JOIN sites ON sites.id = work.site_id
-                    WHERE work.receipt IS NULL
+                    SELECT work.*, sites.input,
+                           json_extract(sites.state, '$.cover_evidence.comment') AS supplement
+                    FROM outbox AS work JOIN sites ON sites.id = work.site_id
+                    WHERE work.receipt IS NULL AND (? IS NULL OR work.site_id = ?)
                         AND (work.operation NOT IN ('registration', 'evaluate') OR NOT EXISTS (
                             SELECT 1 FROM outbox AS prior
                             WHERE prior.site_id = work.site_id AND prior.operation = 'registration'
@@ -736,7 +738,7 @@ class ProjectRules:
                                                           ELSE work.revision END
                         ))
                     ORDER BY work.rowid
-                """).fetchall()
+                """, (only_site, only_site)).fetchall()
                 item = next((row for row in pending if outbox_key(row) not in visited), None)
                 if item is not None:
                     key = outbox_key(item)
@@ -875,7 +877,8 @@ def registration_request(site, state, revision):
         "rule": {"repository": state["repository"], "commit": state["commit"], "clause_ids": state["rule_ids"]},
         "goal": {"goal_id": site.goal_scope, "criterion": site.success_criteria},
         "assignee": site.owner_ref, "artifact_version": site.target_version,
-        "evidence_refs": list(dict.fromkeys([site.native_ref, *site.evidence_refs])),
+        "evidence_refs": list(dict.fromkeys([site.native_ref, *site.evidence_refs,
+                                             *state.get("cover_evidence", {}).get("refs", [])])),
         "missing_evidence": missing, "candidates": candidates,
         "decision": {
             "path": ("service" if state["request_id"] is not None
@@ -1026,6 +1029,9 @@ def deliver(client, item, project_id, initial_registration=None, *, feedback_dea
                 if remote.get("project_id") != project_id or not same_fields(body, remote):
                     raise RuleError("registration read-back does not match the frozen revision")
                 return {"registration_id": body["registration_id"], "revision": body["revision"]}
+        if (body["revision"] == 2 and body["scene_id"] == "cover.internal_review"
+                and "supplement" in item.keys() and item["supplement"]):
+            collection += f"/{quote(body['registration_id'], safe='')}/cover-evidence"
         post_registration(client, collection, project_id, body)
         return {"registration_id": body["registration_id"], "revision": body["revision"]}
 

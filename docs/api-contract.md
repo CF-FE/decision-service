@@ -166,3 +166,13 @@ settings 是仅在进程内使用的映射：openai_base_url/openai_api_key/open
 OpenAI 原生 refusal 只有 `name/type`；这里的 `reason=provider_refusal` 是服务自己的分类，不代表已知上游拒答原因。原生四种返回的字段、逐题拒答、概率和 `confidence` 的边界，以及 provider 状态到对外决策记录的映射，见[上游返回类型说明](provider-integration.md#openai-decisions-官方返回类型)。本节不因该说明增加或改变 v1 字段。
 
 P 不承担调用者授权、业务状态或存储；S 不再次实现网络 provider。内部结构如需调整，两个实现者先向审查会话说明影响并同步此处，禁止在不同会话悄悄维持两套函数合同。
+
+### 检索子预算与未调用模型的同号恢复
+
+适用于原项目登记器。召回仍按原请求指定的库和权限执行，所有库共享最多 8 秒且不超过整次判断预算四分之一的时间。未用完的时间归判断，超时的库记录失败，不补造证据，不换库或换供应商。45 秒的现网总预算下，召回上限 8 秒，判断用实际剩余时间，进程调度及解析也占用总时间。
+
+普通 evaluate 和读操作不触发重算。显式恢复用 `POST /v2/projects/{project_id}/registrations/{registration_id}/recover-decision`，输入原始 Evaluate 全文而非新问题。由原 v1 程序身份在具有项目登记权的范围内发起。必须提供原 request_id，保持原决策 ID、候选及参数、冻结摘要、项目、场景和版本。调用方先核原登记、待送、业务授权和在途。
+
+只有一次完整未决记录、原因为 decision_budget_exhausted、模型 not_invoked、所有原库均为 hindsight_timeout、无有效候选、选择、采用、节点、反馈和动作时，才能为这一次尚未执行的判断申请独立的恢复预算。恢复在写事务内认领，保留首轮失败原件于 attempts[0].prior_result，第二次尝试记录 recovery_registration_id。处理中报冲突，回包丢失先用原号读取，恢复后同请求只返回已有结果。进程中断保留 unknown，不允许用恢复入口再次推理。已调用模型、候选改变、被拒绝或已经有执行结果均不得自动恢复。
+
+原 v2 修订保留。只有完整有效建议才可在同一登记下一修订把 selected_candidate_id 从空补为已核候选，必须与原决策和恢复所绑定的登记一致。该修订不能夹带应用、执行、反馈或其他变更。实际业务授权、领用、执行及回程仍按原项目入口单独核验。

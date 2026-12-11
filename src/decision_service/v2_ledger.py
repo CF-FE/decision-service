@@ -11,6 +11,7 @@ from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
 from .errors import APIError
 from .models import MulticaOrigin, Revision, StrictModel, Version
+from .project_rules import stable_id
 from .settings import Caller, Name
 from .storage import canonical
 from .v2_auth import require_audit_read, require_project
@@ -25,6 +26,11 @@ Kind = Literal["application", "result"]
 RegistrationArchiveScope = Literal["current", "archived"]
 RegistrationID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$")]
 _REGISTRATION_ACTIVE_AGE = timedelta(days=7)
+_COVER_REQUIREMENTS = frozenset({
+    "approved-source", "original-version", "sample-version", "actual-160px",
+    "same-source-proof", "independent-review", "series-reference", "mandatory-check-outcome",
+})
+_NATIVE_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
 
 def timestamp(value: str) -> str:
@@ -329,6 +335,13 @@ class V2Ledger:
         def register(project_id: str, body: Registration, caller: Auth):
             return self.register(caller, project_id, body)
 
+        @app.post(path + "/{registration_id}/cover-evidence")
+        def supplement_cover_evidence(project_id: str, registration_id: RegistrationID, body: Registration,
+                                      caller: Auth):
+            if (body.registration_id, body.revision) != (registration_id, 2):
+                raise APIError("invalid_request")
+            return self.register(caller, project_id, body, cover_evidence=True)
+
         @app.get(path)
         def registrations(project_id: str, caller: Auth, scene_id: str | None = None,
                           scene_query: str | None = None,
@@ -370,7 +383,65 @@ class V2Ledger:
             return self.metrics(caller, project_id, start=start, end=end, scene_id=scene_id, goal_id=goal_id,
                                 scene_query=scene_query)
 
-    def register(self, caller, project_id, body: Registration):
+    @staticmethod
+    def _open_selection(data):
+        return (data["decision"]["path"] == "service"
+                and data["decision"]["selected_candidate_id"] is None
+                and not any(data[k] for k in ("application", "first_effective_action", "result", "feedback"))
+                and data["node"]["reached_at"] is None)
+
+    def check_recovery(self, conn, caller, project_id, registration_id, record, request):
+        """Return True for an already claimed recovery. Never replay uncertain provider work."""
+        require_project(caller, project_id, "register", self.settings)
+        row = self._registration_row(conn, project_id, registration_id)
+        if row is None or row["owner_scope"] != caller.caller_scope:
+            raise APIError("not_found")
+        data = json.loads(row["body"])
+        link = data["decision"]
+        if (link["decision_id"], link["request_id"]) != (record["decision_id"], record["request_id"]):
+            raise APIError("revision_conflict")
+        context = request.get("context") or {}
+        facts = context.get("facts")
+        if (not isinstance(facts, dict) or context.get("scene") != data["scene_id"]
+                or facts.get("target_version") != data["artifact_version"]
+                or {choice["candidate_id"] for choice in request.get("choices") or []} !=
+                   {c["candidate_id"] for c in data["candidates"] if c["eligible"]}):
+            raise APIError("revision_conflict")
+        attempts = record["attempts"]
+        if len(attempts) == 2 and attempts[-1].get("recovery_registration_id") == registration_id:
+            return True
+        retrieval = record["retrieval"]
+        if not (
+            self._open_selection(data) and len(attempts) == 1 and attempts[0]["status"] == "complete"
+            and record["status"] == "complete" and record["disposition"] == "unavailable"
+            and record["reason_codes"] == ["decision_budget_exhausted"]
+            and record["decision_model"]["status"] == "not_invoked"
+            and retrieval["status"] == "failed" and retrieval["banks"] and not retrieval["evidence"]
+            and all(b["status"] == "failed" and b.get("reason_code") == "hindsight_timeout"
+                    for b in retrieval["banks"])
+            and all(record.get(key) is None for key in ("candidate_id", "parameters", "answer", "usage"))
+            and not self.store.related_feedback(conn, record["decision_id"])
+        ):
+            raise APIError("revision_conflict")
+        return False
+
+    def _recovered_selection(self, conn, previous, data):
+        # _verify_references has already checked scope, project, subject, IDs,
+        # successful disposition and exact candidate against the decision.
+        selected = data["decision"]["selected_candidate_id"]
+        decision_id = previous["decision"]["decision_id"]
+        if not decision_id or not selected or not self._open_selection(previous):
+            return False
+        expected = {**previous, "revision": previous["revision"] + 1,
+                    "decision": {**previous["decision"], "selected_candidate_id": selected}}
+        if data != expected:
+            return False
+        row = conn.execute("SELECT record FROM decisions WHERE id=?", (decision_id,)).fetchone()
+        attempts = json.loads(row["record"])["attempts"]
+        return (len(attempts) == 2 and attempts[-1].get("recovery_registration_id") == data["registration_id"]
+                and not self.store.related_feedback(conn, decision_id))
+
+    def register(self, caller, project_id, body: Registration, *, cover_evidence=False):
         require_project(caller, project_id, "register", self.settings)
         if body.origin is not None and (
             body.origin.project_id != project_id or body.origin.issue_id != body.subject_ref.task_id
@@ -389,6 +460,8 @@ class V2Ledger:
             current = self._registration_row(conn, *key)
             if current is not None and current["owner_scope"] != caller.caller_scope:
                 raise APIError("not_found")
+            if cover_evidence:
+                self._check_cover_evidence(conn, caller, key, data)
             self._verify_references(conn, caller, project_id, data)
             prior = self._registration_row(conn, *key, revision=body.revision)
             if prior is not None:
@@ -404,7 +477,8 @@ class V2Ledger:
                     verify_case_reference(conn, caller, case)
                 self._insert_registration(conn, caller, project_id, body)
             else:
-                self._check_update(previous, data)
+                if not cover_evidence and not self._recovered_selection(conn, previous, data):
+                    self._check_update(previous, data)
                 conn.execute("""
                     UPDATE v2_registrations SET latest_revision = ?
                     WHERE project_id = ? AND registration_id = ?
@@ -419,6 +493,68 @@ class V2Ledger:
                              (*key, body.revision, caller.caller_scope))
             row = self._registration_row(conn, *key)
             return {"registration": self._project(conn, row, as_of, caller), "duplicate": False}
+
+    def _check_cover_evidence(self, conn, caller, key, data):
+        # Only the enrolled native reporter can attest a completed evidence
+        # chain. The adapter reads the comment authors and hashes the PNG bytes.
+        project_id, registration_id = key
+        window = next((window for window in self.settings.outcome_windows
+                       if (window.project_id, window.caller_scope, window.scene_id, window.sample_kind) ==
+                       (project_id, caller.caller_scope, "cover.internal_review", "natural")), None)
+        if window is None or not caller._program_authenticated or caller._oauth_principal is not None:
+            raise APIError("forbidden_scope")
+        row = self._registration_row(conn, *key, revision=1)
+        if row is None or row["owner_scope"] != caller.caller_scope:
+            raise APIError("not_found")
+        previous = json.loads(row["body"])
+        candidates = previous["candidates"]
+        origin = previous["origin"]
+        missing = set(previous["missing_evidence"])
+        boundary = timestamp(window.active_after.isoformat())
+        if (
+            data["revision"] != 2 or origin is None
+            or previous["scene_id"] != "cover.internal_review" or previous["sample_kind"] != "natural"
+            or previous["registered_at"] < boundary or row["received_at"] < boundary
+            or previous["decision"]["path"] != "needs_evidence"
+            or not missing or not missing <= _COVER_REQUIREMENTS
+            or len(candidates) != 1 or candidates[0]["candidate_id"] != "revise" or candidates[0]["eligible"]
+            or any(previous[field] for field in ("expected_events", "feedback", "application",
+                                                "result", "first_effective_action"))
+        ):
+            raise APIError("revision_conflict")
+        target = conn.execute("""
+            SELECT registration_revision FROM v2_decision_outcome_targets
+            WHERE project_id = ? AND registration_id = ?
+        """, key).fetchone()
+        if target is None or target["registration_revision"] != 1:
+            raise APIError("revision_conflict")
+
+        original = previous["evidence_refs"]
+        refs = data["evidence_refs"]
+        added = refs[len(original):]
+        comment = re.compile(re.escape(f"multica:{origin['instance_id']}:{origin['issue_id']}:comment:")
+                             + _NATIVE_UUID)
+        comments = [ref for ref in added if comment.fullmatch(ref)]
+        hashes = [ref for ref in added if re.fullmatch(r"sha256:[0-9a-f]{64}", ref)]
+        attachments = [ref for ref in added if re.fullmatch(r"attachment:" + _NATIVE_UUID, ref)]
+        if (
+            refs[:len(original)] != original or len(set(added)) != len(added) or set(original).intersection(added)
+            or len(comments) < 4 or len(hashes) < 3 or len(added) != len(comments) + len(hashes) + len(attachments)
+        ):
+            raise APIError("invalid_request")
+        expected = {
+            **previous,
+            "revision": 2,
+            "missing_evidence": [],
+            "candidates": [{**candidates[0], "eligible": True, "reason": None}],
+            "decision": {"path": "rule", "selected_candidate_id": "revise", "decision_id": None, "request_id": None},
+            "evidence_refs": refs,
+            "expected_events": [
+                {"kind": kind, "event_id": stable_id(kind, registration_id)} for kind in ("application", "result")
+            ],
+        }
+        if data != expected:
+            raise APIError("revision_conflict")
 
     @staticmethod
     def _registration_row(conn, project_id, registration_id, *, revision=None):
@@ -531,6 +667,9 @@ class V2Ledger:
                 or any(subject.get(key) != value for key, value in data["subject_ref"].items())):
             raise APIError("not_found")
         record = json.loads(row["record"])
+        recovery = record["attempts"][-1].get("recovery_registration_id")
+        if recovery and recovery != data["registration_id"]:
+            raise APIError("revision_conflict")
         if decision["selected_candidate_id"] is not None and (
             decision["selected_candidate_id"] != record["candidate_id"]
             or record["disposition"] != "suggested"

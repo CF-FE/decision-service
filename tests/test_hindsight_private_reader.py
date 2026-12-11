@@ -58,6 +58,23 @@ def test_native_read_contract_and_original_bytes():
     assert len(calls) == 2
 
 
+def test_private_link_compression_preserves_recall_bytes():
+    raw = json.dumps({"results": [{"text": "same evidence " * 500}]}).encode()
+    app = create_reader(client_ip=SOURCE, token_digest=TOK, allowed_banks={"fanren-work"},
+                        upstream_key="native-backend-fixture",
+                        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=raw)))
+    with TestClient(app, client=(SOURCE, 12345)) as client:
+        for encoding in ("gzip", "identity"):
+            reply = client.post(f"{P}/memories/recall", headers={**AUTH, "Accept-Encoding": encoding},
+                                json={"query": "same query", "max_tokens": 4096})
+            assert reply.content == raw
+            if encoding == "gzip":
+                assert reply.headers["content-encoding"] == "gzip"
+                assert int(reply.headers["content-length"]) < len(raw)
+            else:
+                assert "content-encoding" not in reply.headers
+
+
 def test_rejects_unauthorized_source_bearer_bank_and_mutations():
     app, calls = configured()
     with TestClient(app, client=("10.207.56.3", 12345)) as client:

@@ -77,3 +77,25 @@ MVP 直传的反馈保存在 Decision Service，可独立运行。凡人 bank �
 | 业务执行结果未知 | 原 ID 对账，不因模型建议重试而重新执行 |
 
 本项目不承担既有执行器、消息收集器或审批通知系统的修复；这些是独立依赖，不得隐藏在决策服务上线声明中。
+
+## 原登记的封面补证（2026-12-11）
+
+Vultr 原实例部署版本 0.1.0-cover-ccd9ee5daeb0，旧版本 0.1.0-t56-d678f089508e 仍保留。发行 wheel SHA-256 为 ccd9ee5daeb070100f86458f9434edab1c1eb7bfe19bf4e708ef4b1a8a3d65f1。复用原运行环境的依赖锁，不安装其他依赖。核包后业务代码只有 v2_ledger.py 和 project_rules.py 两处变化。原数据文件、服务账号、OAuth 与权限配置均未更改。切换后健康 200，无身份调用返回 401。
+
+仅对已有自然封面窗口和同一登记程序身份开放 POST /v2/projects/{project_id}/registrations/{registration_id}/cover-evidence。普通写入仍保持冻结检查。原修订必须是已冻结目标的 needs_evidence，只有一个 revise 候选，无已执行动作或既有应用。专用请求提交完整 r2，服务端比对原范围、原证据前缀、同卡原生引用、摘要、稳定事件号和规则直选结果。调用方附加真实作者、附件与规则原件核验；该接口不适用于普通 OAuth 用户。r3 起恢复正常冻结约束。失败时按原版本和完全相同的请求核对重复回执。
+
+回退先停项目侧补证新写，核清 r2 未确认和在途请求，保留已生效的补证读取能力。只有无待发 r2 时才可原子切回上一版程序并复核健康，保留线上最新库和 OAuth 数据。历史修订禁止重写。回归覆盖 tests/test_cover_evidence_supplement.py、test_v2_ledger.py、test_v2_outcome_observations.py 与 test_project_rules*.py。
+
+## 召回限时与原登记恢复（2026-12-11）
+
+北京时间 18:19:52 切入 Vultr 0.1.0-recovery-b834d3afd66c。发行 wheel SHA-256 为 b834d3afd66cc3945309373c44df32f3bdb56be50e557b41266bedd46fe27f5c。复用原依赖锁，业务代码变化仅 app.py、v2_ledger.py。切前核清处理中记录和连接，切后本机及域名健康 200，匿名恢复请求 401。服务测试 253 项通过。
+
+CLOU-125 的原决策 b2e218be-1612-4afa-826a-085c307ee7a9 首次耗时 45.008 秒，召回超时，模型未调用。原登记 eb6515e9-6c85-5dc2-8074-0f50d591d18e 于 18:22:17 发起唯一恢复尝试 9454df34-23db-4be2-be98-0889438ca677，8.971 秒完成。fanren-work 当次召回仍超时，证据数 0，模型按原输入给出 retake-segment。r1、r2 保留，r3 补建议，r4 记录采用。部署验证覆盖召回故障隔离，不保证上游始终可用。
+
+回退先停 Mac 恢复入口，按决策号核清 processing、未知响应和待送的 r3。确认无待补选择后，将 current 原子切回保留的 0.1.0-cover-ccd9ee5daeb0，重启 decision-service 并复核健康、原登记各修订和未决项。保留最新数据，禁止重置尝试、恢复旧库或另号重算。
+
+同日 Win 私网 DecisionService-HindsightPrivateReader 在无已建立请求时更新，仅增加超过 1 KiB 的响应协商 gzip，保持鉴权、端口、原文和压缩前限制。reader.py SHA-256 为 d843685d80eb0448c5ce6b748867ba0693b39f57a873a5b5b52cbb45520b6e28。回退可在空闲时停该计划，将部署账号目录 reader-70423b4d.pre-gzip.py 内容恢复到原文件，核 SHA-256 为 70423b4de1e75fb9c914643f14244936cb5f8f662a2ec0ea7e4d4a48436321fc，重启同一计划并复验私网读取。
+
+独立只读查询 fanren-work「11-10 P028 Dylan 语速复核」压缩前出现 8 秒超时，另一次延长探测上限后 33.835 秒成功。压缩后实际调用 retrieve_evidence 用时 6.554 秒，取到 24 条，另一次传输测得 63179 字节压至 17023 字节，首部 5.796 秒、完整响应 7.478 秒。链路仍有抖动，小样本不可外推。该对照未回填原决策。含私网读取回归共 254 项通过。
+
+压缩后另一独立 HTTP 传输探针仍发生 ReadTimeout（读超时设为 44 秒，非生产判断预算）。生产入口继续使用共享截止时间，不跟随探针延长等待。

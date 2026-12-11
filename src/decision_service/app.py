@@ -26,10 +26,10 @@ from .storage import Store, canonical, digest
 from . import v2_web
 from .v2_approvals import Approvals, invalid_fields
 from .v2_audit import V2Audit
-from .v2_auth import ReviewSessions
+from .v2_auth import ReviewSessions, require_project
 from .v2_cases import V2Cases
 from .v2_decision_outcomes import DecisionOutcomes
-from .v2_ledger import V2Ledger
+from .v2_ledger import V2Ledger, RegistrationID
 from .v2_polls import V2Polls
 
 logger = logging.getLogger(__name__)
@@ -124,6 +124,17 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
 
     @app.post("/v1/decisions/evaluate")
     def evaluate(body: Evaluate, caller: Annotated[Caller, Depends(authenticate)]):
+        return run_evaluation(body, caller)
+
+    @app.post("/v2/projects/{project_id}/registrations/{registration_id}/recover-decision")
+    def recover_decision(project_id: str, registration_id: RegistrationID, body: Evaluate,
+                         caller: Annotated[Caller, Depends(authenticate)]):
+        require_project(caller, project_id, "register", settings)
+        if body.project_id != project_id or not body.request_id or body.kind != "choice":
+            raise APIError("invalid_request")
+        return run_evaluation(body, caller, registration_id)
+
+    def run_evaluation(body, caller, recovery=None):
         if body.project_id is not None and body.project_id not in caller.project_ids:
             raise APIError("forbidden_scope")
         allowed_banks = service_banks.intersection(caller.bank_ids)
@@ -177,7 +188,16 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
                     raise APIError("input_conflict", **prior_refs)
                 if prior["status"] == "processing":
                     raise APIError("request_in_progress", **prior_refs)
-                return json.loads(prior["record"])
+                previous = json.loads(prior["record"])
+                if recovery is None:
+                    return previous
+                if ledger.check_recovery(conn, caller, body.project_id, recovery, previous, request):
+                    return previous
+                decision_id = prior["id"]
+                refs = prior_refs
+                attempt["recovery_registration_id"] = recovery
+            elif recovery is not None:
+                raise APIError("not_found")
             record = {
                 "schema_version": 1, **refs, "status": "processing", "disposition": None,
                 "answer": None, "candidate_id": None, "parameters": None,
@@ -188,11 +208,21 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
                 "decision_model": {**no_model, "status": "unconfirmed"},
                 "attempts": [attempt], "reason_codes": [],
             }
-            conn.execute("""
-                INSERT INTO decisions (id, scope, request_id, project_id, input_digest, frozen, status, record)
-                VALUES (?, ?, ?, ?, ?, ?, 'processing', ?)
-            """, (decision_id, caller.caller_scope, request["request_id"], body.project_id,
-                  input_digest, frozen_json, canonical(record)))
+            if recovery is None:
+                conn.execute("""
+                    INSERT INTO decisions (id, scope, request_id, project_id, input_digest, frozen, status, record)
+                    VALUES (?, ?, ?, ?, ?, ?, 'processing', ?)
+                """, (decision_id, caller.caller_scope, request["request_id"], body.project_id,
+                      input_digest, frozen_json, canonical(record)))
+            else:
+                # Claim the one unused inference under the same write transaction as
+                # the eligibility check. Preserve the original failure across crashes.
+                first, = previous["attempts"]
+                record["attempts"].insert(0, {**first, "prior_result": {
+                    k: previous[k] for k in ("disposition", "reason_codes", "retrieval", "decision_model")
+                }})
+                conn.execute("UPDATE decisions SET status='processing',record=? WHERE id=?",
+                             (canonical(record), decision_id))
 
         candidates = {entry["candidate_id"]: entry for entry in request.get("choices") or []}
         empty_role = body.preset == "role_model_selection" and not candidates
@@ -218,7 +248,11 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
                     from .providers import retrieve_evidence as run_retrieval
                 else:
                     run_retrieval = retrieve
-                retrieval = run_retrieval(request, bank_ids, provider_settings)
+                # Recall is advisory. All banks share a single deadline and any
+                # unused time remains available to the original decision model.
+                recall_budget = min(8.0, provider_settings["timeout_seconds"] / 4)
+                retrieval = run_retrieval(request, bank_ids,
+                                          {**provider_settings, "timeout_seconds": recall_budget})
                 states = {bank["status"] for bank in retrieval["banks"]}
                 status = next(iter(states)) if len(states) == 1 else "partial"
                 record["retrieval"] = {**retrieval, "status": status, "reason_code": None}

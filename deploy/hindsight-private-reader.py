@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
+from fastapi.middleware.gzip import GZipMiddleware
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 import uvicorn
@@ -79,6 +80,8 @@ def create_reader(*, client_ip, token_digest, allowed_banks, upstream_key, trans
             yield
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    # The private link is slow. Enforce the original size limits before compression.
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
 
     @app.middleware("http")
     async def boundary(request: Request, call_next):
