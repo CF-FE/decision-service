@@ -12,14 +12,7 @@ from uuid import UUID
 from .storage import canonical
 
 # Reader enrollment only. Changes require reviewing the source binding before rollout.
-SOURCE = dict(schema=1, source="multica", scope="fanren.p023",
-              workspace_id="e25be43b-82b6-419d-9085-bb5c5700b1af",
-              project_id="be3d81b3-9bbd-4b58-98f6-6180911cea96",
-              issue_id="01a22d2f-8464-7f12-a083-6c92e2bb12c9",
-              decision_id="01a278bd-bf16-77f3-b2f0-076000bea8b6",
-              action="representative.register", purpose="c053_representative_only",
-              candidate="42b97b3341384b00d31ca4bb1971a031b721ccb198bf39c294a96c740b8796ae",
-              agent_id="24b84d8a-54b6-4a42-8bf1-221ee61930cd", max_uses=1)
+SOURCE = json.loads(Path(__file__).with_name("guard_source.json").read_bytes())
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS guard_references (

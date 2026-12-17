@@ -30,7 +30,7 @@ def test_reference(tmp_path, monkeypatch):
     assert read("invalid").status_code == 401
     assert read("audit").headers["cache-control"] == "no-store"
     data.update(observed_at="2026-12-17T01:01:00Z")
-    for change in (dict(sequence=4), dict(source_sha256=None), dict(revision=None),
+    for change in (dict(scope="grant_" + uuid4().hex), dict(sequence=4), dict(source_sha256=None), dict(revision=None),
                    dict(revision=1), dict(source_sha256="b"*64), dict(state="approved"),
                    dict(sequence=6, observed_at="2026-12-17T00:59:59Z"), dict(comment="text"),
                    *(dict([(k, str(uuid4()))]) for k in SOURCE)):
