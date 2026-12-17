@@ -33,14 +33,14 @@ class DecisionLookup(StrictModel):
 
 class DecisionMCPEndpoint:
     def __init__(self, settings, caller_for_bearer, evaluate, read_decision, record_feedback, oauth,
-                 *, ledger=None, audits=None, polls=None, approvals=None):
+                 *, ledger=None, audits=None, polls=None, approvals=None, decision_outcomes=None):
         self.caller_for_bearer = caller_for_bearer
         self.oauth = oauth
         v2 = None
-        if ledger is not None or audits is not None or polls is not None or approvals is not None:
+        if ledger is not None or audits is not None or polls is not None or approvals is not None or decision_outcomes is not None:
             from .v2_mcp import V2Tools
 
-            v2 = V2Tools(ledger, audits, polls, settings, approvals=approvals)
+            v2 = V2Tools(ledger, audits, polls, settings, approvals=approvals, decision_outcomes=decision_outcomes)
         lookup_schema = DecisionLookup.model_json_schema()
         lookup_schema["oneOf"] = [{"required": ["decision_id"]}, {"required": ["request_id"]}]
         tools = [
@@ -52,7 +52,7 @@ class DecisionMCPEndpoint:
             ),
             Tool(
                 name="get_decision",
-                description="Read a stored decision and its feedback by decision_id or request_id.",
+                description="Read a v1 decision for this caller by exactly one decision_id or request_id. For v2 use get_v2_registration.",
                 inputSchema=lookup_schema,
                 annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
             ),

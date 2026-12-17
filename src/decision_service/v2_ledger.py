@@ -321,14 +321,8 @@ class V2Ledger:
 
         @app.get("/v2/projects/{project_id}/guard-references/{decision_id}")
         def guard_reference(project_id: str, decision_id: str, caller: Auth, response: Response):
-            self._require_read(caller, project_id)
-            with self.store.transaction() as conn:
-                row = conn.execute("SELECT body FROM guard_references WHERE project_id=? AND decision_id=?",
-                                   (project_id, decision_id)).fetchone()
-            if row is None:
-                raise APIError("not_found")
             response.headers["Cache-Control"] = "no-store"
-            return {"reference": json.loads(row["body"]), "grants_execution": False}
+            return self.get_guard_reference(caller, project_id, decision_id)
 
         @app.get("/v2/archived-registrations")
         def archived_registrations(caller: Auth, scene_query: str | None = None,
@@ -735,6 +729,15 @@ class V2Ledger:
 
     def _require_read(self, caller, project_id):
         require_audit_read(caller, project_id, self.settings)
+
+    def get_guard_reference(self, caller, project_id, decision_id):
+        self._require_read(caller, project_id)
+        with self.store.transaction() as conn:
+            row = conn.execute("SELECT body FROM guard_references WHERE project_id=? AND decision_id=?",
+                               (project_id, decision_id)).fetchone()
+        if row is None:
+            raise APIError("not_found")
+        return {"reference": json.loads(row["body"]), "grants_execution": False}
 
     def get_registration(self, caller, project_id, registration_id, *, revision=None, include_review=False):
         self._require_read(caller, project_id)

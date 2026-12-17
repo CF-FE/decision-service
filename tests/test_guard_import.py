@@ -55,3 +55,15 @@ def test_reference(tmp_path, monkeypatch):
     body = read().json()
     assert body["grants_execution"] is False
     assert body["reference"]["executions"][0]["execution_id"] == event["execution_id"]
+    from fastapi.testclient import TestClient
+    from test_mcp import call
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        args = {"project_id": SOURCE["project_id"], "source_id": SOURCE["decision_id"]}
+        lookup = "get_v2_guard_reference"
+        result, failed = call(client, lookup, args, auth=ledger.auth("review"))
+        assert not failed and result["grants_execution"] is False
+        assert result["reference"]["observed_at"] == body["reference"]["observed_at"]
+        assert "source_sha256" not in result["reference"]
+        for actor, data in [("foreign", args), ("old", args), ("review", dict(args, source_id=str(uuid4())))]:
+            assert call(client, lookup, data, auth=ledger.auth(actor))[1]

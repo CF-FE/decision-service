@@ -12,7 +12,7 @@ Record selection, actual application and verified result separately. A qualified
 Use the connected Decision Service MCP tools. Inspect the tool schema before calling. When working in the Decision Service repository through an established HTTP client, follow `docs/api-contract.md` and use the caller credential configured by the host. If the connection is missing, direct the user to plugin connection settings and keep credentials out of the conversation.
 
 - `evaluate_decision` accepts the v1 decision request, including `schema_version: 1`, `kind`, `question` and `context`. For a choice, provide the frozen candidates. For a score, provide the ordered levels.
-- `get_decision` reads a record using either `decision_id` or `request_id`.
+- `get_decision` reads a **v1** evaluation in the original caller scope using exactly one of `decision_id` or `request_id`. A registration UUID, approval ID or observed execution is not a lookup key for this tool.
 - `record_decision_feedback` accepts the original executor's v1 application, result, or correction event.
 
 - Call when a new decision is needed and its options or rubric are known. Follow an already determined rule directly. Give the service only the question, relevant context and currently legal candidates. For role models, filter the candidate list by real host capability first. Use `recall: skip` when the inputs suffice, or choose only authorized banks. Keep credentials out of payloads and omit model-call prices and cash cost estimates from usage.
@@ -23,6 +23,15 @@ Use the connected Decision Service MCP tools. Inspect the tool schema before cal
 - For authorized full audit sweeps on a managed host with both MCP credentials and persistent state, use the [Dot audit worker](https://github.com/CF-FE/decision-service/blob/main/docs/v2/dot-worker.md) under the registered Dot identity. Read the original audit and thread evidence before judging a finding or disposition.
 - For a workspace audit sweep, start with the read-only `list_v2_audit_projects` call with no arguments. Use the returned project UUIDs as the worklist for this identity. If `workspace_directory.status` is `unavailable`, continue any returned explicit assignments, report the incomplete workspace sweep, and retry the directory next time. Use the worker's `--all-assigned-projects` option when its host has both configured transports. The explicit `--project-id` mode remains available for authorized fixed-project sweeps.
 - Follow the service's current project assignment. Keep explicit project auditors and use the workspace default for projects without one. Project-specific overrides require the project's approved appointment and the service operator's configuration. If an assigned auditor changes, the authorized reviewer uses the existing `reassign` action on the original audit. Preserve prior opinions and the original handoff; an audit read does not claim it or submit a reviewer opinion.
+
+## Read-only v2 recall
+
+Use the ordinary Decision Service connection with project read or audit access. No cross-version or cross-account fallback. A missing tool, denied scope, missing target and an empty page have different meanings.
+
+1. Use `list_v2_decision_outcomes(project_id, scene_id)` for an exact scene. Default sample_kind is natural, limit 20 (1–100). Keep exercise data separate. Follow next_cursor with unchanged filters until null. The order is by registration ID. Retain not_met counterexamples. A registration without a frozen outcome target will not appear.
+2. Use `get_v2_registration(project_id, registration_id, revision?)` for the registered choice, application and feedback. Use `get_v2_decision_outcome(project_id, registration_id)` for the current assessment. Follow reference.revision as **observation_revision** to read the exact observation. Check current, eligible_for_reuse, scope, evidence and conflicts before reuse. Registration and observation revisions are independent. Do not infer business success from pending, missing or superseded evidence.
+3. Use `get_v2_guard_reference(project_id, source_id)` only for a mirrored authorization observation. source_id is the original Multica approval comment UUID. Check observed_at and sequence. A stale mirror never authorizes execution. For current diagnostic status and a specific execution use the authorized Guard reader.
+4. For not_found, verify the object kind, original account, project and revision against the source. Never invent a registration from a v1 ID or silently switch credentials. All three recall tools are read-only and record no usage or approval.
 
 ## Authorization Guard and execution
 

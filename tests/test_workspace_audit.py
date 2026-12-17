@@ -28,7 +28,8 @@ EXPLICIT = str(UUID(int=4))
 OTHER_WORKSPACE_PROJECT = str(UUID(int=5))
 STATIC_SAME_ACTOR = str(UUID(int=6))
 NATIVE_USER = str(UUID(int=7))
-PERMISSIONS = {"list_v2_registrations", "get_v2_registration", "list_v2_audits", "get_v2_audit",
+PERMISSIONS = {"list_v2_decision_outcomes", "get_v2_decision_outcome", "get_v2_guard_reference",
+               "list_v2_registrations", "get_v2_registration", "list_v2_audits", "get_v2_audit",
                "open_v2_audit", "advance_v2_audit", "record_v2_poll", "list_v2_audit_projects"}
 
 

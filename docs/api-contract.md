@@ -180,3 +180,17 @@ P 不承担调用者授权、业务状态或存储；S 不再次实现网络 pro
 ### Guard observation
 
 GET `/v2/projects/{project_id}/guard-references/{decision_id}` requires existing v2 project read or audit scope. Returns `{"reference": …, "grants_execution": false}` with no-store, 404 when absent. The decision ID is the native member comment UUID for CLOU-121, not a synthetic evaluation request. This projection carries source revision and digest, binding, sequence, UTC observed_at, state (blocked, review_required or unknown), and registered execution IDs and times. Missing revision and digest are both null. No bodies, tickets, writes or approval inference. A registration records a representative qualification only. Check Multica and Guard for current status on every protected action, even after a recent sync.
+
+## MCP 只读召回与查询边界
+
+普通 Decision Service 连接按原有项目 read / audit 权限提供三项只读查询。沿用 HTTP 账本与项目校验，不增加写权限。工具可见不保证能读任意项目。项目级登记器的专用 HTTP 试点权限不自动成为 MCP 读权限。
+
+| 查询目的 | 工具与标识 | 语义 |
+| --- | --- | --- |
+| v1 求值与反馈 | `get_decision`，decision_id 或 request_id 二选一 | 原 caller_scope 内查 v1 求值。v2 登记号、私聊请示号不通用 |
+| v2 选择及实际采用 | `get_v2_registration`，project_id、registration_id，可选 revision | 读登记修订，只有原件显式关联 v1 时才能沿关联号另查 |
+| v2 历史结果与反例 | `list_v2_decision_outcomes`，project_id、精确 scene_id | 复用 GET decision-outcomes。按登记号分页，limit 1–100，默认 20。sample_kind 默认 natural，exercise 单查。原条件续传 next_cursor 到 cursor，null 为末页。仅含已冻结目标，不返回原始证据清单 |
+| v2 结果核实 | `get_v2_decision_outcome`，project_id、registration_id，可选 observation_revision | 默认读目标、当前状态、可复用性、冲突和决定性观察。传 reference.revision 查精确观察，核 current。观察修订和登记修订独立 |
+| v2 授权镜像 | `get_v2_guard_reference`，project_id、source_id | source_id 为 Multica 批准评论 UUID，对应 HTTP guard-references 路径的 decision_id。返回 observed_at、sequence、状态及脱敏回执，不含原文摘要，grants_execution 恒为 false |
+
+先按对象取原号。invalid_request 核字段和类型，forbidden_scope 停止越界，not_found 只说明当前入口与身份没有取到该对象。登记存在但没有冻结目标时仍可能返回 not_found。空页只描述本次过滤范围。不得猜测其他版本的 ID、自动改身份或为补证创建决定。核历史适用条件及 not_met 反例，选用后再沿原有回传入口登记实际影响。三项新工具不调用模型、不写 outcome-uses、不触发 Guard 或 Hindsight。

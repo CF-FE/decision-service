@@ -552,6 +552,16 @@ def test_recall_pages_by_registration_and_filters_exact_scene_and_sample(cover_r
     assert second["next_cursor"] is None
     assert second["items"][0]["target"]["registration_id"] == "same-scene-pending"
     assert not second["items"][0]["eligible_for_reuse"]
+    from fastapi.testclient import TestClient
+    from test_mcp import call
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        args = dict(query, project_id=PROJECT_ID)
+        for expected in (first, second):
+            page, failed = call(client, "list_v2_decision_outcomes", args, auth=auth(READER))
+            assert not failed and page["next_cursor"] == expected["next_cursor"]
+            assert page["items"][0]["registration_id"] == expected["items"][0]["target"]["registration_id"]
+            args["cursor"] = page["next_cursor"]
     exercise = response(app, "GET", SCENE_READBACK, READER, params={**query, "sample_kind": "exercise"})
     assert [entry["target"]["registration_id"] for entry in exercise["items"]] == ["exercise-control"]
 
@@ -1042,3 +1052,46 @@ def test_audio_write_window_has_a_separate_start_and_can_close_without_cover(cov
     response(closed_audio, "POST", target + "/target", status=403, json=body)
     assert response(closed_audio, "GET", target, READER)["status"] == "pending"
     assert response(closed_audio, "POST", outcome_url(original) + "/target", json=body)["duplicate"]
+
+
+def test_readonly_recall_mcp_and_exact_revision(cover_review):
+    from fastapi.testclient import TestClient
+    from test_mcp import call, rpc
+
+    app, resource, original, adopted, revised = provision(cover_review)
+    response(app, "POST", resource + "/observations", json=observation(adopted, revised))
+    args = {"project_id": PROJECT_ID, "scene_id": original["scene_id"]}
+    exact = {"project_id": PROJECT_ID, "registration_id": original["registration_id"]}
+    search, detail = "list_v2_decision_outcomes", "get_v2_decision_outcome"
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        def tools(token):
+            return {t["name"]: t for t in rpc(client, "tools/list", auth=auth(token)).json()["result"]["tools"]}
+
+        visible = tools(READER)
+        for name in (search, detail, "get_v2_guard_reference"):
+            assert visible[name]["annotations"]["readOnlyHint"] is True
+            assert name not in tools(REGISTER_ONLY)
+        page, failed = call(client, search, args, auth=auth(READER))
+        assert not failed and page["next_cursor"] is None
+        item, = page["items"]
+        assert item["status"] == "not_met" and item["eligible_for_reuse"]
+        assert item["reference"]["revision"] == 1 and "evidence_refs" not in item
+        view, failed = call(client, detail, exact, auth=auth(READER))
+        assert not failed and view["decisive"]["outcome"] == "not_met"
+        precise, failed = call(client, detail, dict(exact, observation_revision=1), auth=auth(READER))
+        assert not failed and precise["current"] and precise["reference"] == item["reference"]
+        assert "report_attestation" not in json.dumps(precise)
+        empty, failed = call(client, search, dict(args, sample_kind="exercise"), auth=auth(READER))
+        assert not failed and empty == {"items": [], "next_cursor": None}
+        for name, data, token, error in [
+            (detail, dict(exact, observation_revision=2), READER, "not_found"),
+            (detail, dict(exact, revision=1), READER, "invalid_request"),
+            (detail, dict(exact, registration_id=revised["registration_id"]), READER, "not_found"),
+            (detail, exact, OUTSIDE_READER, "forbidden_scope"),
+            (search, args, REGISTER_ONLY, "forbidden_scope"),
+            (search, dict(args, limit=101), READER, "invalid_request"),
+            ("get_decision", exact, READER, "invalid_request"),
+            ("get_v2_registration", dict(exact, decision_id="v1"), READER, "invalid_request"),
+        ]:
+            result, failed = call(client, name, data, auth=auth(token))
+            assert failed and result["error"]["code"] == error, result

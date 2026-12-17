@@ -471,7 +471,8 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
     ledger = V2Ledger(store, settings)
     ledger.initialize()
     ledger.mount(app, sessions.authenticate)
-    DecisionOutcomes(store, settings).mount(app, sessions.authenticate)
+    decision_outcomes = DecisionOutcomes(store, settings)
+    decision_outcomes.mount(app, sessions.authenticate)
     audits = V2Audit(store, settings, ledger)
     audits.initialize()
     audits.mount(app, sessions.authenticate)
@@ -480,7 +481,8 @@ def create_app(settings: Settings | None = None, *, retrieve=None, decide=None):
     polls.mount(app, sessions.authenticate)
     v2_web.mount(app)
     mcp = DecisionMCPEndpoint(settings, caller_for_bearer, evaluate, read_decision, record_feedback, oauth,
-                              ledger=ledger, audits=audits, polls=polls, approvals=approvals)
+                              ledger=ledger, audits=audits, polls=polls, approvals=approvals,
+                              decision_outcomes=decision_outcomes)
     app.router.routes.append(Route("/mcp", endpoint=mcp, methods=["GET", "POST", "DELETE"]))
     if oauth is not None:
         app.router.routes.extend(oauth.routes)
