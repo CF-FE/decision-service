@@ -194,3 +194,7 @@ GET `/v2/projects/{project_id}/guard-references/{decision_id}` requires existing
 | v2 授权镜像 | `get_v2_guard_reference`，project_id、source_id | source_id 为 Multica 批准评论 UUID，对应 HTTP guard-references 路径的 decision_id。返回 observed_at、sequence、状态及脱敏回执，不含原文摘要，grants_execution 恒为 false |
 
 先按对象取原号。invalid_request 核字段和类型，forbidden_scope 停止越界，not_found 只说明当前入口与身份没有取到该对象。登记存在但没有冻结目标时仍可能返回 not_found。空页只描述本次过滤范围。不得猜测其他版本的 ID、自动改身份或为补证创建决定。核历史适用条件及 not_met 反例，选用后再沿原有回传入口登记实际影响。三项新工具不调用模型、不写 outcome-uses、不触发 Guard 或 Hindsight。
+
+### decide_delegation (confidential MCP, separately enrolled)
+
+Only a specifically bound confidential client, principal and caller scope may forward request_id (canonical UUID), revision (positive integer), choice (approve, reject, return or escalate) and reason (1–512 printable characters after trimming). No caller-supplied identity, grant or endpoint. The transport uses POST https://10.207.56.3:18443/v2/authorization/delegation and accepts only the matching request_id, revision and status equal to choice. No local grant, token, or approval record is issued. A missing or conflicting response leaves the outcome unknown. Reconcile by request ID and revision at Guard before retrying. This tool is absent from ordinary discovery. Approval witnessing is separate.

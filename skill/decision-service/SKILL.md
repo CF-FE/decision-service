@@ -5,6 +5,8 @@ description: Recall past decisions and capture verified outcomes with Decision S
 
 # Decision Service
 
+Approval witnessing, separately delegated decisions and business execution licenses are distinct. Only an explicitly enrolled confidential connection may forward decide_delegation to Guard. Do not infer approval or execution rights from tool access.
+
 Start with relevant prior decisions and counterexamples. For an enrolled project and scene use the authorized v2 decision-outcomes route, check eligible_for_reuse and exact revisions, and keep conflicting conditions visible. Record actual influence via outcome-uses only after use. If the available connection lacks that route, report the gap. Never infer access from tool visibility. Keep the same source once across native results and Hindsight mirrors. Prefer the original and retain independent evidence, corrections and exceptions. Do not republish a second copy.
 
 Record selection, actual application and verified result separately. A qualified representative or completed run does not establish business success. Keep unverified results pending. After evidence arrives, link the original registration, version, execution and independent observation so the next authorized decision can retrieve it. Recover missing feedback by stable event ID without rerunning the action.

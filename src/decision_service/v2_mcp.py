@@ -6,6 +6,7 @@ from mcp.types import Tool, ToolAnnotations
 from pydantic import Field, ValidationError
 
 from .errors import APIError
+from . import delegation
 from .models import NativeMulticaID, StrictModel
 from .settings import Name
 from .storage import canonical
@@ -103,6 +104,9 @@ class V2Tools:
         self.settings = settings
         self.approvals = approvals
         if approvals is not None:
+            self._add("decide_delegation", delegation.Delegation, delegation.forward, (),
+                      {"guard_delegation"}, "Forward a delegated decision to Guard for the exact request and revision. "
+                      "Requires separate delegation authority. On timeout reconcile before retry.", write=True)
             self._add("get_t5_enrollment", T5EnrollmentInput, approvals.t5_enrollment,
                       ("project_id",), {"t5_enrollment"},
                       "Read the effective T5 relay enrollment for a verified project, workspace and instance. "
@@ -225,6 +229,8 @@ class V2Tools:
         grants = {grant for project in caller.v2_grants.values() for grant in project} - APPROVAL_PERMISSIONS
         if self.approvals is not None:
             grants.update(self.approvals.available_permissions(caller))
+            if delegation.credential(caller):
+                grants.add("guard_delegation")
             if caller._oauth_client_id is not None:
                 grants.add("approval_connection")
         if self.settings.workspace_audit is not None:

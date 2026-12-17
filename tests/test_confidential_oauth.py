@@ -1,6 +1,8 @@
 """Exercise the real downstream OAuth handlers with a simulated GitHub exchange."""
 
 import base64
+import json
+from unittest.mock import MagicMock, patch
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import re
@@ -168,6 +170,32 @@ def test_confidential_oauth_token_is_bound_to_client_and_github_login(tmp_path, 
             assert "get_approval_request" in {
                 row["name"] for row in rpc(client, "tools/list", auth=credentials(public)).json()["result"]["tools"]
             }
+            decision = dict(request_id="12345678-1234-4678-8678-123456789abc", revision=1, choice="return", reason=" 核源 ")
+            name = "decide_delegation"
+            assert call(client, name, decision, auth=auth)[1]
+            with monkeypatch.context() as env:
+                env.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
+                (tmp_path/"guard-delegation.json").write_text(json.dumps(dict(
+                    client_id=CLIENT_ID, caller_scope="private-g8-fixture", principal="github:fixture", key="d"*64)))
+                assert name in {t["name"] for t in rpc(client, "tools/list", auth=auth).json()["result"]["tools"]}
+                assert call(client, name, decision, auth=credentials(public))[1]
+                response = MagicMock()
+                response.status = 200
+                expected = dict(request_id=decision["request_id"], revision=1, status="return")
+                response.read.return_value = json.dumps(expected).encode()
+                with patch("decision_service.delegation.HTTPSConnection") as https, patch("decision_service.delegation.ssl.SSLContext"):
+                    conn = https.return_value
+                    conn.getresponse.return_value.__enter__.return_value = response
+                    for bad in (dict(actor="me"), dict(revision=True), dict(reason="  "), dict(reason="a\nb"),
+                                dict(request_id="x"), dict(choice="yes"), dict(reason="a"*513)):
+                        assert call(client, name, decision | bad, auth=auth)[1]
+                    conn.request.assert_not_called()
+                    assert call(client, name, decision, auth=auth) == (expected, False)
+                    assert json.loads(conn.request.call_args.args[2]) == decision | dict(reason="核源")
+                    response.read.return_value = b'{"status":"approve"}'
+                    assert call(client, name, decision, auth=auth)[1]
+                    conn.request.side_effect = TimeoutError()
+                    assert call(client, name, decision, auth=auth)[1]
             denied, failed = call(client, "get_approval_connection", {}, auth=credentials(public))
             assert failed and denied["error"]["code"] == "forbidden_scope"
             form = {"grant_type": "refresh_token", "refresh_token": private["refresh_token"], "client_id": CLIENT_ID}

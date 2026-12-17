@@ -85,3 +85,5 @@ rtk proxy .venv/bin/python -m pytest tests/test_plugin_package.py -q
 本地格式在 Codex CLI 0.167.0-alpha.3.2 的隔离配置目录内验证。原生 CLI 注册、安装和启用读回通过。原生 app-server 携环境变量配置的测试 Bearer 凭据，连接本地运行的 Decision Service，发现三个工具，执行 `evaluate_decision` 和 `get_decision`，并与同一临时 SQLite 上的 REST 读回核对。测试使用单个确定候选并跳过 recall。目标账号的安装、OAuth 和正式入口调用各自验证。
 
 本地插件 0.1.11 沿用原 OAuth 地址和 marketplace。按获准范围读取 Guard 当前实例标识，拒绝用项目名称或决定号代替。
+
+本地插件 0.1.12 明确答复见证、独立受托决定和业务执行许可分别核验。
