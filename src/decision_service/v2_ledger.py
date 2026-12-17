@@ -6,7 +6,7 @@ from heapq import merge
 from itertools import islice
 from typing import Annotated, Literal, Self
 
-from fastapi import Depends, Query
+from fastapi import Depends, Query, Response
 from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
 from .errors import APIError
@@ -14,6 +14,7 @@ from .models import MulticaOrigin, Revision, StrictModel, Version
 from .project_rules import stable_id
 from .settings import Caller, Name
 from .storage import canonical
+from .guard_import import SCHEMA as GUARD_SCHEMA
 from .v2_auth import require_audit_read, require_project
 from .v2_cases import verify_case_reference
 from .v2_metrics import summarize
@@ -312,11 +313,22 @@ class V2Ledger:
                     FOREIGN KEY (project_id, registration_id, revision)
                         REFERENCES v2_registration_revisions(project_id, registration_id, revision)
                 );
-            """ + REGISTRATION_ARCHIVE_SCHEMA + "COMMIT;")
+            """ + REGISTRATION_ARCHIVE_SCHEMA + GUARD_SCHEMA + "COMMIT;")
 
     def mount(self, app, authenticate):
         Auth = Annotated[Caller, Depends(authenticate)]
         path = "/v2/projects/{project_id}/registrations"
+
+        @app.get("/v2/projects/{project_id}/guard-references/{decision_id}")
+        def guard_reference(project_id: str, decision_id: str, caller: Auth, response: Response):
+            self._require_read(caller, project_id)
+            with self.store.transaction() as conn:
+                row = conn.execute("SELECT body FROM guard_references WHERE project_id=? AND decision_id=?",
+                                   (project_id, decision_id)).fetchone()
+            if row is None:
+                raise APIError("not_found")
+            response.headers["Cache-Control"] = "no-store"
+            return {"reference": json.loads(row["body"]), "grants_execution": False}
 
         @app.get("/v2/archived-registrations")
         def archived_registrations(caller: Auth, scene_query: str | None = None,

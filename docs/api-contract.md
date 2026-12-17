@@ -176,3 +176,7 @@ P 不承担调用者授权、业务状态或存储；S 不再次实现网络 pro
 只有一次完整未决记录、原因为 decision_budget_exhausted、模型 not_invoked、所有原库均为 hindsight_timeout、无有效候选、选择、采用、节点、反馈和动作时，才能为这一次尚未执行的判断申请独立的恢复预算。恢复在写事务内认领，保留首轮失败原件于 attempts[0].prior_result，第二次尝试记录 recovery_registration_id。处理中报冲突，回包丢失先用原号读取，恢复后同请求只返回已有结果。进程中断保留 unknown，不允许用恢复入口再次推理。已调用模型、候选改变、被拒绝或已经有执行结果均不得自动恢复。
 
 原 v2 修订保留。只有完整有效建议才可在同一登记下一修订把 selected_candidate_id 从空补为已核候选，必须与原决策和恢复所绑定的登记一致。该修订不能夹带应用、执行、反馈或其他变更。实际业务授权、领用、执行及回程仍按原项目入口单独核验。
+
+### Guard observation
+
+GET `/v2/projects/{project_id}/guard-references/{decision_id}` requires existing v2 project read or audit scope. Returns `{"reference": …, "grants_execution": false}` with no-store, 404 when absent. The decision ID is the native member comment UUID for CLOU-121, not a synthetic evaluation request. This projection carries source revision and digest, binding, sequence, UTC observed_at, state (blocked, review_required or unknown), and registered execution IDs and times. Missing revision and digest are both null. No bodies, tickets, writes or approval inference. A registration records a representative qualification only. Check Multica and Guard for current status on every protected action, even after a recent sync.

@@ -99,3 +99,9 @@ CLOU-125 的原决策 b2e218be-1612-4afa-826a-085c307ee7a9 首次耗时 45.008 �
 独立只读查询 fanren-work「11-10 P028 Dylan 语速复核」压缩前出现 8 秒超时，另一次延长探测上限后 33.835 秒成功。压缩后实际调用 retrieve_evidence 用时 6.554 秒，取到 24 条，另一次传输测得 63179 字节压至 17023 字节，首部 5.796 秒、完整响应 7.478 秒。链路仍有抖动，小样本不可外推。该对照未回填原决策。含私网读取回归共 254 项通过。
 
 压缩后另一独立 HTTP 传输探针仍发生 ReadTimeout（读超时设为 44 秒，非生产判断预算）。生产入口继续使用共享截止时间，不跟随探针延长等待。
+
+### Native decision reference
+
+Start the service first to initialize the additive SQLite tables. The trusted host sync runs as decision-service, passing one Guard JSON snapshot on stdin to
+`/opt/decision-service/current/.venv/bin/python -IB -m decision_service.guard_import --db /var/lib/decision-service/decision.sqlite3`.
+Only the reviewed binding in guard_import.SOURCE is enrolled. No HTTP import or caller impersonation. Keep the DB private. Reject nonzero exits and alert on missed sync cycles. If observed_at predates the last expected successful cycle, report stale/unknown. A failed import leaves the previous observation intact. Check native revocation and reconcile by execution ID at Guard. Reimport the latest complete observation only, never rerun the action. Sequence cannot decrease, changed snapshots require strictly newer UTC time, and receipts cannot disappear. For rollback stop the sync before reverting the release link. Retain the two additive tables and preserve newer decisions.
