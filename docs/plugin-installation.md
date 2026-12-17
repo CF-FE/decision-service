@@ -62,6 +62,20 @@ rtk proxy .venv/bin/python plugin/package_plugin.py cloud-skill \
 
 部署支持到期独立核验追收的服务后，以原计划身份只读验证 `run_v2_poll` 的 `preview`、`view: "feedback"` 能在具备条件的原登记上读回 `due_outcome`。沿现有接入方式更新云端插件 Skill，再核两条原计划的生效正文及各自真实后台回执。[原卡追收与计划复核](v2/dot-worker.md#已执行但缺独立核验的到期追收)
 
+## 2026-12-17 普通连接只读召回
+
+本地插件 0.1.10 使用已核实的 https://mcp.aojiang.online/decision-service/mcp ，旧 ngrok 地址曾返回 404。更正地址后本地 OAuth 成功。云端插件发行 1.0.6。服务端 1736cb7 增加三项只读入口。刷新原连接后本机和云端各发现 16 项，旧章节中的工具数仅描述当时的发布阶段。安装号与实际可调用性分别核对。
+
+| 查什么 | 入口与参数 |
+| --- | --- |
+| v1 决定 | get_decision 用原调用范围的 decision_id。传 v2 登记号可能返回 not_found |
+| v2 登记 | get_v2_registration 用 project_id、registration_id 和按需指定的 revision 核采用及反馈 |
+| v2 结果列表 | list_v2_decision_outcomes 用 project_id、scene_id，保持筛选不变沿 next_cursor 到末页 |
+| v2 结果详情 | get_v2_decision_outcome 用 project_id 和 registration_id，按 observation_revision 查精确观察版本 |
+| Guard 引用 | get_v2_guard_reference 用 project_id 和原批准评论 UUID 作为 source_id。引用不授执行权 |
+
+两端实测 audio.targeted-rework 自然样本各 17 条，分页 5 + 5 + 5 + 2。登记 01bc7e63-9eb4-5dc1-8adf-4e68f9c74aad 修订 6、观察修订 1，not_met 可复用作反例。误用 v1 查询该登记号返回 not_found。错项目返回 forbidden_scope，停止查询，不换身份重试。P023 原生引用 observed_at=2026-12-17T08:29:36.942292Z，grants_execution=false。资格登记及业务效果仍各按原件核对。
+
 ## 验证
 
 ```sh
