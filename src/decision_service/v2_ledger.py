@@ -739,6 +739,32 @@ class V2Ledger:
             raise APIError("not_found")
         return {"reference": json.loads(row["body"]), "grants_execution": False}
 
+    @staticmethod
+    def _linked_decision(conn, row, item):
+        # Follow only a server-verified registration. Never accept caller-supplied v1 lookup keys here.
+        ref = item["decision"]
+        decision = conn.execute("""
+            SELECT status, json_extract(record, '$.disposition') AS disposition,
+                   json_extract(record, '$.candidate_id') AS candidate,
+                   json_extract(frozen, '$.request.subject_ref') AS subject
+            FROM decisions WHERE id=? AND request_id=? AND scope=? AND project_id=?
+        """, (ref["decision_id"], ref["request_id"], row["owner_scope"], row["project_id"])).fetchone()
+        if not decision or not decision["subject"]:
+            return None
+        subject = json.loads(decision["subject"])
+        if not item["subject_ref"] or any(subject.get(k) != v for k, v in item["subject_ref"].items()):
+            return None
+        selected = ref["selected_candidate_id"]
+        if selected is not None and (decision["candidate"] != selected or decision["status"] != "complete"
+                                     or decision["disposition"] != "suggested"):
+            return None
+        if (decision["status"] not in {"complete", "processing", "unknown"}
+                or decision["disposition"] not in {None, "suggested", "unavailable", "needs_replan",
+                                                    "needs_review", "abstain"}):
+            return None
+        return {"decision_id": ref["decision_id"], "status": decision["status"],
+                "disposition": decision["disposition"], "grants_execution": False}
+
     def get_registration(self, caller, project_id, registration_id, *, revision=None, include_review=False):
         self._require_read(caller, project_id)
         with self.store.transaction() as conn:
@@ -746,6 +772,8 @@ class V2Ledger:
             if row is None:
                 raise APIError("not_found")
             item = self._project(conn, row, now(), caller)
+            if item["decision"]["decision_id"]:
+                item["linked_decision"] = self._linked_decision(conn, row, item)
             if include_review:
                 self._add_review_opinions(conn, caller, project_id, [item], detail=True)
                 if row["revision"] == row["latest_revision"]:

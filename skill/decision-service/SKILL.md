@@ -14,6 +14,7 @@ Record selection, actual application and verified result separately. A qualified
 Use the connected Decision Service MCP tools. Inspect the tool schema before calling. When working in the Decision Service repository through an established HTTP client, follow `docs/api-contract.md` and use the caller credential configured by the host. If the connection is missing, direct the user to plugin connection settings and keep credentials out of the conversation.
 
 - `evaluate_decision` accepts the v1 decision request, including `schema_version: 1`, `kind`, `question` and `context`. For a choice, provide the frozen candidates. For a score, provide the ordered levels.
+- For cross-role history use `get_v2_registration(project_id, registration_id, revision?)`. A verified linked_decision exposes v1 status and disposition only by the authorized registration. Missing or null means unverified. Read the separate outcome observation for actual results. Never infer execution permission from either.
 - `get_decision` reads a **v1** evaluation in the original caller scope using exactly one of `decision_id` or `request_id`. A registration UUID, approval ID or observed execution is not a lookup key for this tool.
 - `record_decision_feedback` accepts the original executor's v1 application, result, or correction event.
 

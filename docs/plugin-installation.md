@@ -87,3 +87,5 @@ rtk proxy .venv/bin/python -m pytest tests/test_plugin_package.py -q
 本地插件 0.1.11 沿用原 OAuth 地址和 marketplace。按获准范围读取 Guard 当前实例标识，拒绝用项目名称或决定号代替。
 
 本地插件 0.1.12 明确答复见证、独立受托决定和业务执行许可分别核验。
+
+本地插件 0.1.13 复用既有 get_v2_registration 核对跨岗位历史引用。

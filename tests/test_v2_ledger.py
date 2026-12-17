@@ -100,6 +100,12 @@ def test_v1_links_require_exact_scope_banks_unit_and_receipt(tmp_path):
     projected = request(app, "GET", f"{REGISTRATIONS}/{payload['registration_id']}", auth("review")).json()
     assert projected["accepted_feedback"] == [{**payload["feedback"][0], "is_current": True}]
     assert created["outstanding_events"] == []
+    assert projected["linked_decision"] == {
+        "decision_id": evaluated["decision_id"], "status": "complete", "disposition": "suggested",
+        "grants_execution": False,
+    }
+    for token in ("foreign", "old"):
+        assert request(app, "GET", f"{REGISTRATIONS}/{payload['registration_id']}", auth(token)).status_code == 403
     assert "record" not in projected and "frozen" not in projected
     assert request(app, "GET", f"/v1/decisions/{evaluated['decision_id']}", auth("review")).status_code == 404
 
@@ -119,6 +125,18 @@ def test_v1_links_require_exact_scope_banks_unit_and_receipt(tmp_path):
     completed = post(app, {**native_second, "revision": 3, "feedback": [pointer]})["registration"]
     assert completed["accepted_feedback"] == [{**pointer, "is_current": True}]
     assert completed["outstanding_events"] == []
+    import sqlite3
+    with sqlite3.connect(tmp_path/"ledger.sqlite") as db:
+        db.row_factory = sqlite3.Row
+        original = db.execute("SELECT * FROM decisions").fetchone()
+        for col, value in (("project_id", None), ("project_id", "other"), ("scope", "foreign"),
+                           ("request_id", "foreign"), ("frozen", '{"request":{"subject_ref":{}}}')):
+            db.execute(f"UPDATE decisions SET {col}=?", (value,))
+            db.commit()
+            detail = request(app, "GET", f"{REGISTRATIONS}/{payload['registration_id']}", auth("review")).json()
+            assert detail["linked_decision"] is None
+            db.execute(f"UPDATE decisions SET {col}=?", (original[col],))
+            db.commit()
 
 
 def test_origin_and_retest_links_are_project_scoped_and_frozen(tmp_path):
