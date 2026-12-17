@@ -801,6 +801,8 @@ def test_next_cover_decision_can_record_an_effect_without_rewriting_the_used_rev
     # The next request starts as a normal new project record. Finding a result does not create use.
     next_unit = deepcopy(original)
     next_unit.update(registration_id="next-cover", registered_at="2026-12-01T01:31:00Z",
+                     expected_events=[{"kind": "application", "event_id": "next.application"},
+                                      {"kind": "result", "event_id": "next.result"}],
                      subject_ref={**original["subject_ref"], "unit_id": "next-cover-unit"})
     applied_effect = "保留独立首读，但不再把同样的替换预览视作已验有效"
 
@@ -854,6 +856,28 @@ def test_next_cover_decision_can_record_an_effect_without_rewriting_the_used_rev
     assert recorded["use"]["source_reference"] == prior["reference"] and recorded["use"]["source_outcome"] == "not_met"
     assert response(app, "GET", use_url)["use"] == recorded["use"]
     assert response(app, "GET", next_url, READER) == before_use
+
+    # Prior failure informed this choice. Only a verified new result can become the next sample.
+    target = outcome_url(next_unit)
+    response(app, "POST", target + "/target", json={"registration_revision": 1})
+    assert response(app, "GET", target)["status"] == "pending"
+    advance_clock("2026-12-01T01:39:00Z")
+    applied = deepcopy(next_unit)
+    applied.update(revision=2, evidence_ready_at="2026-12-01T01:35:00Z",
+                   application=dict(adopted["application"], event_id="next.application", selection="recommended", effective_candidate_id="recompose",
+                                    observed_at="2026-12-01T01:35:00Z", evidence_refs=["fixture://next/applied"]),
+                   first_effective_action={"occurred_at": "2026-12-01T01:36:00Z",
+                                           "evidence_refs": ["fixture://next/execute"]})
+    register(app, applied)
+    verified = observation(applied, applied, verdict="met", occurred_at="2026-12-01T01:38:00Z")
+    verified["execution"].update(event_id="next-execution", occurred_at="2026-12-01T01:36:00Z")
+    verified["verification"].update(event_id="next-verification", evidence_ref="fixture://next/verified")
+    verified["evidence_refs"] = ["fixture://next/original"]
+    assert not response(app, "POST", target + "/observations", json=verified)["duplicate"]
+    assert response(app, "POST", target + "/observations", json=verified)["duplicate"]
+    samples = response(create_app(settings), "GET", SCENE_READBACK, params={"scene_id": original["scene_id"]})
+    assert {item["reference"]["registration_id"]: item["status"] for item in samples["items"]
+            if item["eligible_for_reuse"]} == {original["registration_id"]: "not_met", "next-cover": "met"}
 
     corrected = observation(adopted, revised, revision=2, verdict="met", occurred_at="2026-12-01T01:40:00Z")
     advance_clock("2026-12-01T01:42:00Z")
