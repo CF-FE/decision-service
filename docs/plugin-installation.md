@@ -89,3 +89,5 @@ rtk proxy .venv/bin/python -m pytest tests/test_plugin_package.py -q
 本地插件 0.1.12 明确答复见证、独立受托决定和业务执行许可分别核验。
 
 本地插件 0.1.13 复用既有 get_v2_registration 核对跨岗位历史引用。
+
+本地插件 0.1.14 对齐原生答复解释。明确答复先在项目侧处理，复杂表达复用 v1 evaluate_decision 的 choice 和 recall=skip。未增加授权接口、MCP 工具或调用身份。

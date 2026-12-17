@@ -202,3 +202,9 @@ Only a specifically bound confidential client, principal and caller scope may fo
 ### Cross-role history in get_v2_registration
 
 The existing v2 registration detail (HTTP or MCP) checks project read/audit authority on every request. For a linked registration revision it returns linked_decision with decision_id, evaluation status, disposition and grants_execution=false only after matching the stored project, original owner scope, request and decision IDs, subject and any recorded selection. Absent or null means no verified link. The projection adds no answer body, private input, bank evidence, caller identity or usage. Use get_v2_decision_outcome separately for the observed effect, checking the registration revision it evaluated. get_decision retains its original caller, project and bank checks. No cross-role lookup by arbitrary decision ID or request ID is provided.
+
+## 原生简答解释的现有 v1 调用约定
+
+Multica 受管客户端先核当前 Run、原问题与直接答复。明确的同意、限制、暂停、撤销、选择等在本地处理。复杂答复需要辅助理解时，仅经当前岗位可访问的项目调用原 v1 choice，recall=skip，expects_application=false。context 区分 approval、choice、adoption、feedback、stop、continuation，带经核可传的原问题及完整答复。subject_ref 保留原卡、工作区、问答 ID 与修订。含凭据、无法脱敏或缺权时不提交。按完整输入摘要生成稳定 request_id，原调用方同号重试。换原件或修订重新核验。项目拒绝时不借其他身份。
+
+approve、reject、pause、revoke、limited、select、unknown 是语义建议。回包须匹配项目、问题、选项及输入摘要，客户端再核原件。限定条件无法确定、服务不可用或结果冲突时仅停依赖步骤。采用、回执和建议不产生授权。Guard 独立核原生角色、授权对象、业务独审、撤销与实际消费。

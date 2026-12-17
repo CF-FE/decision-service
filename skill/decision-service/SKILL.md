@@ -5,6 +5,8 @@ description: Recall past decisions and capture verified outcomes with Decision S
 
 # Decision Service
 
+For native replies, verify the original question, full direct answer and revisions in the authorized project. Use local interpretation for clear replies. For complex wording use the existing v1 choice route with recall=skip and a stable request ID. Distinguish approval, choice, adoption, feedback, stop and continuation. Keep conditions and negatives. A pause or revocation stops the affected action. A suggestion never binds a grant, overwrites evidence, consumes quota or substitutes for independent review. Recheck the original after evaluation. Missing permission, ambiguity or service failure leaves the dependent step unresolved.
+
 Approval witnessing, separately delegated decisions and business execution licenses are distinct. Only an explicitly enrolled confidential connection may forward decide_delegation to Guard. Do not infer approval or execution rights from tool access.
 
 Start with relevant prior decisions and counterexamples. For an enrolled project and scene use the authorized v2 decision-outcomes route, check eligible_for_reuse and exact revisions, and keep conflicting conditions visible. Record actual influence via outcome-uses only after use. If the available connection lacks that route, report the gap. Never infer access from tool visibility. Keep the same source once across native results and Hindsight mirrors. Prefer the original and retain independent evidence, corrections and exceptions. Do not republish a second copy.
