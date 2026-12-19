@@ -176,7 +176,7 @@ def test_confidential_oauth_token_is_bound_to_client_and_github_login(tmp_path, 
             with monkeypatch.context() as env:
                 env.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
                 (tmp_path/"guard-delegation.json").write_text(json.dumps(dict(
-                    client_id=CLIENT_ID, caller_scope="private-g8-fixture", principal="github:fixture", key="d"*64)))
+                    client_id=CLIENT_ID, caller_scope="private-g8-fixture", principal="github:fixture", project_id=PROJECT, key="d"*64)))
                 assert name in {t["name"] for t in rpc(client, "tools/list", auth=auth).json()["result"]["tools"]}
                 assert call(client, name, decision, auth=credentials(public))[1]
                 response = MagicMock()
@@ -192,10 +192,24 @@ def test_confidential_oauth_token_is_bound_to_client_and_github_login(tmp_path, 
                     conn.request.assert_not_called()
                     assert call(client, name, decision, auth=auth) == (expected, False)
                     assert json.loads(conn.request.call_args.args[2]) == decision | dict(reason="核源")
+                    status = dict(state="active",project_id=PROJECT,source=decision["request_id"],revision=1,
+                                  action="delivery.signoff",execution=False,until_revoked=True,identity_expires_at="2027-03-19",pending=[],more=False)
+                    response.read.return_value = json.dumps(status).encode()
+                    live,err=call(client,"get_approval_connection",{"project_id":PROJECT},auth=auth)
+                    assert not err and live["delegation"]==dict(status,server_tools=["decide_delegation","get_delegation_receipt"]) and live["permissions"]==identity["permissions"]
+                    assert json.loads(conn.request.call_args.args[2])=={"project_id":PROJECT}
+                    query = dict(project_id=PROJECT, request_id=decision["request_id"])
+                    receipt = expected | dict(candidate="b"*64, issue_id=PROJECT, decided_at="2026-12-19")
+                    response.read.return_value = json.dumps(receipt).encode()
+                    assert call(client,"get_delegation_receipt",query,auth=auth)==(receipt,False)
+                    assert call(client,"get_delegation_receipt",query | dict(project_id=OTHER),auth=auth)[1]
+                    assert call(client,"get_delegation_receipt",query,auth=credentials(public))[1]
                     response.read.return_value = b'{"status":"approve"}'
                     assert call(client, name, decision, auth=auth)[1]
                     conn.request.side_effect = TimeoutError()
                     assert call(client, name, decision, auth=auth)[1]
+                    live,err=call(client,"get_approval_connection",{"project_id":PROJECT},auth=auth)
+                    assert not err and live["delegation"]=={"state":"unverified","execution":False}
             denied, failed = call(client, "get_approval_connection", {}, auth=credentials(public))
             assert failed and denied["error"]["code"] == "forbidden_scope"
             form = {"grant_type": "refresh_token", "refresh_token": private["refresh_token"], "client_id": CLIENT_ID}

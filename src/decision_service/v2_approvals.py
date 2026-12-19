@@ -407,6 +407,10 @@ class Approvals:
             except APIError:
                 directory.update(status="unavailable", members=[])
             result["approver_directory"] = directory
+        from .delegation import connection
+        mandate = connection(caller, project_id)
+        if mandate is not None:
+            result["delegation"] = mandate
         return result
 
     def _permissions(self, caller, project_ids):

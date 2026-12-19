@@ -104,9 +104,11 @@ class V2Tools:
         self.settings = settings
         self.approvals = approvals
         if approvals is not None:
+            self._add("get_delegation_receipt", delegation.Receipt, delegation.receipt, (),
+                      {"guard_delegation"}, "Read the exact internal signoff receipt after a decision or timeout.")
             self._add("decide_delegation", delegation.Delegation, delegation.forward, (),
                       {"guard_delegation"}, "Forward a delegated decision to Guard for the exact request and revision. "
-                      "Requires separate delegation authority. On timeout reconcile before retry.", write=True)
+                      "Only internal delivery. Check get_approval_connection pending, review the exact version and independent evidence. Use revision 1. On timeout read get_delegation_receipt.", write=True)
             self._add("get_t5_enrollment", T5EnrollmentInput, approvals.t5_enrollment,
                       ("project_id",), {"t5_enrollment"},
                       "Read the effective T5 relay enrollment for a verified project, workspace and instance. "
@@ -256,5 +258,12 @@ class V2Tools:
             raise APIError("invalid_request") from None
         if name == "run_v2_poll":
             return method(caller, data)
+        if name == "get_approval_connection":
+            result = method(caller, **data.model_dump())
+            if result.get("delegation", {}).get("state") == "active":
+                result["delegation"]["server_tools"] = sorted(
+                    t.name for t in self.tools_for(caller) if t.name in {"decide_delegation", "get_delegation_receipt"}
+                )
+            return result
         return method(caller, *(getattr(data, key) for key in positional),
                       **data.model_dump(exclude=set(positional)))
