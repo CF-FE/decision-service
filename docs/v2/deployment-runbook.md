@@ -1,6 +1,8 @@
 # Decision Service v2 部署过程与复核清单
 
-2026-12-02 · 时间均为北京时间。本文记录已合入并验证的发布过程，以及下一次发布可复用的清单。项目决策及范围沿用 [ADR-003 草案](../decisions/003-project-decision-audit-loop.md) 与 [ADR-004 草案](../decisions/004-managed-dot-poll-mcp.md)。涉及实际验收时，分别保留生产原件、隔离测试和待验状态。
+2026-12-23 更新宿主与切换回执，时间均为北京时间。本文记录已合入并验证的发布过程，以及下一次发布可复用的清单。项目决策及范围沿用 [ADR-003 草案](../decisions/003-project-decision-audit-loop.md) 与 [ADR-004 草案](../decisions/004-managed-dot-poll-mcp.md)。涉及实际验收时，分别保留生产原件、隔离测试和待验状态。
+
+**当前部署**见[宿主职责](#宿主路由和凭据边界)和[跨主机切换与回退](#跨主机切换与回退)。历史版本中的 Vultr 服务端操作适用于迁移前。发布时还需核验 [Guard 与 T5](#迁移后的本机依赖)。
 
 ## 发布顺序与已核版本
 
@@ -21,21 +23,59 @@
 
 | 组件 | 路由、状态和权限 |
 | --- | --- |
-| Vultr Decision Service | `decision-service.service` 以独立系统用户启动单个 Uvicorn worker，监听 `127.0.0.1:8768`。`/opt/decision-service/current` 指向版本化发行，账本和 OAuth 状态由 systemd 持久目录保管。Caddy 经现有 HTTPS 入口代理 `/decision-service/health`、`/decision-service/mcp`、`/decision-service/review`、`/decision-service/v1/…` 与 `/decision-service/v2/…`。 |
-| Vultr 目录同步器 | 独立低权限账号运行 `decision-service-workspace-directory.service` 及同名 timer。使用受管目录读取凭据经 EasyTier 核原生 `/api/me`、工作区及两次完整分页，再原子写项目名录和任命快照。刷新周期约 5 分钟。 |
+| Vultr 公网入口 | 保留域名、TLS、Caddy 路由和 OAuth 发现地址。Caddy 的回环上游仍为 `127.0.0.1:8768`，由 `decision-forward.socket` 接收，配套服务使用 `systemd-socket-proxyd` 转发到 JP。旧应用及目录定时器均已停用。 |
+| jp-vps 服务 | 同名转发 socket 只在私网接收 Vultr 的请求，转到本机 `127.0.0.1:8768`。`decision-service.service` 从 `/opt/decision-service/current` 启动单个 Uvicorn worker。生产 SQLite 和 OAuth 状态在该机持久目录，服务发布和备份均在此执行。 |
+| Win-work 隧道 | `Decision-Service-Tunnel.cmd` 通过 `decision-private` 直连 JP，保留本地 `127.0.0.1:18768`。固定主机公钥，专用 SSH 账号仅允许指定来源转发到服务回环端口。首次或重连后的 `/health` 返回 200 才打印 `Connected.` 或 `Reconnected.`。 |
+| jp-vps 目录同步器 | 独立低权限账号运行 `decision-service-workspace-directory.service` 及同名 timer。使用受管目录读取凭据经 EasyTier 核原生 `/api/me`、工作区及两次完整分页，再原子写项目名录和任命快照。刷新周期约 5 分钟。 |
 | 腾讯 Multica 与 Vultr 网关 | Tencent 的 `cloud-work` 提供原生项目、Agent、Issue、评论和 Run。Vultr `multica-backend.service` 通过既有 HTTPS MCP 路由服务云端 Dot，经 EasyTier 读取腾讯实例。原线程读取仍需登记试点项目，回复另需 OAuth 写权限、网关写能力及原生账号权限。最近生产网关回执的原线程项目清单为空，回复写入关闭。 |
-| win-work Hindsight | Win 的原生 Hindsight 保持回环。Vultr 服务账号经 EasyTier 私网访问 Win 独立 reader，使用专用凭据。reader 由 LocalService 运行，只允许获准 bank 的 recall 与按文档 ID 读取。原公网 HTTPS/MCP 继续服务已有客户端。 |
+| win-work Hindsight | Win 的原生 Hindsight 保持回环。JP 服务账号经 EasyTier 私网访问 Win 独立 reader，使用专用凭据。reader 由 LocalService 运行，只允许获准 bank 的 recall 与按文档 ID 读取。原公网 HTTPS/MCP 继续服务已有客户端。 |
 | 云端 Dot、Web 与 Mac | 云端及本地插件走原 Decision Service GitHub OAuth。Web 用独立项目审阅身份。Mac 负责人凭运行环境注入的原 Agent 凭据登记，原业务、采用、结果和签认由执行者送回原卡或原账。平台挂载和服务端授权分别核对。 |
 
 服务端配置使用 `LoadCredential`。发布资料记录来源、摘要、作用域和结果。本机凭据、Web 登录密钥和原 Agent 令牌沿各自原安全入口管理。上线前按照 [服务部署手册](../deployment.md)、[systemd 单元](../../deploy/decision-service.service) 和 [Caddy 路由模板](../../deploy/caddy-route.example) 对照实际配置。
+
+## 跨主机切换与回退
+
+同一条回环健康检查在两台机器上经过的路径不同。先在 JP 查应用，再在 Vultr 查转发，最后从真实调用端复核。下表适用于 2026-12-23 切换后的部署。
+
+| 位置 | 操作与预期 |
+| --- | --- |
+| JP | `systemctl is-active decision-service.service decision-forward.socket decision-service-workspace-directory.timer` 三项均为 `active`。用 `curl -fsS http://127.0.0.1:8768/health` 核应用，再核最近一次目录同步结果和两份快照时间。 |
+| Vultr | `systemctl is-enabled decision-service.service decision-service-workspace-directory.timer decision-forward.socket` 应依次为 `disabled`、`disabled`、`enabled`。前两项也应为 `inactive`。在此执行同一条回环请求应通过两端转发返回健康响应。 |
+| 客户端 | 从原 HTTPS 入口核健康和 OAuth 发现。普通云端插件读项目，G8 带项目 ID 核[审批人目录](private-approvals.md#jp-vps-到腾讯-multica-的现网接入)。Win-work 核 SSH 远端和本地隧道健康。JP 以生产身份核 [Hindsight 读取](hindsight-private-reader.md)。 |
+
+### 迁移后的本机依赖
+
+跨机转发只覆盖网络请求。以下任务还依赖运行凭据、策略和账本，发布后要分别核验。
+
+| 任务 | 当前职责与验收 |
+| --- | --- |
+| JP 的 `multica-guard-reference.timer` | 经受限 TLS 入口读取腾讯 Guard，按原修订与执行号导入 JP 生产账本。Vultr 同名定时器已禁用。比对源端与 JP 的修订、序号和执行记录，并确认生产库观察时间前移。 |
+| Vultr 的 `t5-handoff-observe.timer` | 信箱游标、受管 OAuth、网关动作账和路由留在 Vultr。通过固定主机公钥、限定来源和命令的专用 SSH 连接向 JP 按项目与请求号读取 T5 审批和资格记录。每次仅在本轮私有临时文件系统中生成单请求只读副本，旧库对任务不可见。检查 timer 的实际触发、最近一轮退出状态、游标、事件、匹配数和路由有效期。 |
+
+**配置变更需双端核对。** JP 先比对磁盘配置与服务实际加载内容。Vultr 保留校验用配置、本机原生只读凭据和 T5 策略。两端分别验证本机源地址，再核对其余配置、策略和凭据摘要。任一侧变更后须同步受管副本并验证读回。连接失败或摘要不一致时停止依赖该读取的处理，不能改读旧库或补发请求。不要恢复旧的本机凭据挂载。宿主回退时同时移交 Guard 的单一定时器和 T5 的读取方式。
+
+**2026-12-23 故障和恢复。** 11:49:55 起 T5 因原运行凭据挂载失效报 `226/NAMESPACE`，Guard 定时任务仍向旧库导入。两端当时修订与执行记录一致，观察时间不同。12:05 和 12:10，JP 的 Guard 定时任务连续两轮更新生产记录，修订、序号和执行记录保持一致。T5 隔离复核读到 9 条审批、1 条工作区绑定，并核对一条原生线程。12:08:15 定时任务成功，游标 144、新事件 0、已匹配 9，未补发业务动作。新单写入仍需独立验收。
+
+### 切换顺序
+
+1. 盘点两端的服务、定时器、socket、挂载和独立写入者。核实 EasyTier 请求和回包规则、转发来源及 Windows 防火墙接口。重建虚拟网卡后也要核对其他节点的 Komari 最新采样时间。
+2. 核发行摘要、运行账号、目录遍历权限和凭据读权。逐项核对审批项目与 T5 工作区策略的私网源地址。原子替换策略文件后保留属组和权限，复查服务账号可读。
+3. 在线演练使用 SQLite 一致性备份。等传输结束、校验摘要后隔离恢复并执行 `PRAGMA integrity_check`。正式切换前排空在途请求，冻结所有写入，备份同一时点的 SQLite、OAuth 状态和配置，按原号核对记录。只启用一套生产应用及目录同步器。
+4. 按上表验收，另核定时任务实际结果。切换后需要回退时，先冻结 JP 写入并备份最新账本和 OAuth 状态，核对新增记录与旧库独立写入。完成一致性恢复后，停用 Vultr 转发并确认回环端口释放，再恢复原应用、目录同步、审批绑定、reader 来源和隧道目标。复查两端身份、回执和监控。此跨机回退流程尚未实演。
+
+### 2026-12-23 切换回执
+
+沿用发行 `0.1.0-history-877c17e`，两端 wheel SHA-256 均为 `4856f7352040970d788939622640567a58d247d5ad93c169b1bd36db0e201b8a`。11:49:40 Vultr 转发已启用，11:49:58 JP 应用和私网监听就绪。最终归档摘要一致，SQLite 完整性检查通过。切换前后均有 65 条决策（含原有 1 条 `unknown`）、98 条反馈、71 条登记、14 条审批请求。
+
+云端项目读取、G8 指定项目审批人目录、Win-work 隧道、JP 目录同步与 Hindsight 认证召回已通过。重启 Win-work EasyTier 时七台远端机器监控中断，重启各自 Komari Agent 后已核新指标落库。Mac 直访原公网域名出现 TCP 超时。未验证长期断连率、新推理、业务写入或完整 OAuth 重授权。定时任务的独立回执见[迁移后的本机依赖](#迁移后的本机依赖)。
 
 ## 部署操作清单
 
 - [ ] **核源码和制品。** 读回两仓远端 `main`，记录完整 SHA。对服务使用 `rtk proxy sh deploy/build-release.sh /path/to/new-release`，确认 wheel、`requirements.lock.txt`、单元及模板齐全。目标宿主独立 venv 用 `pip install --require-hashes -r requirements.lock.txt` 安装锁定依赖，再 `pip install --no-deps` 安装该 wheel。构建和联调命令见 [MCP 与部署](../development.md#mcp-与部署)。网关按 [构建与移交](https://github.com/CF-FE/multica-4-dot/blob/f13996f4c81fab6645736598fa0ec081288f7362/deployment/multica-backend/README.md#第-2-屏--构建并移交无凭据发布目录) 完成。
 - [ ] **备份并排空。** 备份原发行指针、受管配置和同一时点的 SQLite，检查恢复副本的完整性。确认 `processing` 推理和待处理反馈已排空，记下历史回执、审阅意见、待签收票据及服务实际身份。构建目录和持久数据库分别管理。复用 [受管服务发布前核对](local-verification.md#受管服务发布前核对) 和 [SQLite 运行边界](../deployment.md#sqlite-运行边界)。
-- [ ] **切换服务与核公网。** 安装候选发行并切换 `current`，重启原单元。用 `readlink -f /opt/decision-service/current`、`systemctl is-active decision-service.service` 和 `curl -fsS http://127.0.0.1:8768/health` 核版本和回环，再从原 HTTPS 地址确认健康、Web 资产摘要、OAuth 握手、旧决定和回执。匿名应为 401，越权项目按合同拒绝。检查新项目登记和近期意见仍可读。正常发布保持 `managed_poll.write_mode=disabled`，生产验收只读预览。
+- [ ] **切换服务与核公网。** 安装候选发行并切换 `current`，在 jp-vps 重启应用单元。用 `readlink -f /opt/decision-service/current`、`systemctl is-active decision-service.service` 和 `curl -fsS http://127.0.0.1:8768/health` 核版本和回环，再从原 HTTPS 地址确认健康、Web 资产摘要、OAuth 握手、旧决定和回执。匿名应为 401，越权项目按合同拒绝。检查新项目登记和近期意见仍可读。正常发布保持 `managed_poll.write_mode=disabled`，生产验收只读预览。
 - [ ] **部署目录和负责人策略。** 先在当前原生查看身份验证两次完整分页和 UUID，再部署 `deploy/decision-service-workspace-directory.sysusers`、`.service`、`.timer`。以 `systemctl list-timers decision-service-workspace-directory.timer` 和 `journalctl -u decision-service-workspace-directory.service` 核自动触发、项目数及快照时间，通过原 OAuth 比对 `list_v2_audit_projects`。首轮写入项目与 Agent 权限之前，按 [工作区自动接入](dot-worker.md#工作区自动接入和项目专属审计员) 和 [负责人成员授权](dot-worker.md#原生-agent-负责人登记授权) 核目录来源、时点及排除项目。
-- [ ] **部署 Hindsight 私网并验收路由。** 验证 Win 专用 Python 运行目录、受限任务恢复、EasyTier 两端 ACL 和 Win 防火墙实际接口。先用临时配置，在 Vultr 服务运行身份及原 45 秒预算下串行查两个 bank、精确读回一个现有文档，再切 `hindsight_base_url`、`hindsight_api_mode=native` 和独立凭据来源。确认公网连接可用。安装、参数和卸载见 [私网 reader 手册](hindsight-private-reader.md#安装与切换)。该手册开篇的“候选”描述是切换前状态，生产验收结论见下节。
+- [ ] **部署 Hindsight 私网并验收路由。** 验证 Win 专用 Python 运行目录、受限任务恢复、EasyTier 两端 ACL 和 Win 防火墙实际接口。先用临时配置，在 JP 服务运行身份及原 45 秒预算下串行查两个 bank、精确读回一个现有文档，再切 `hindsight_base_url`、`hindsight_api_mode=native` 和独立凭据来源。确认公网连接可用。安装、参数和卸载见 [私网 reader 手册](hindsight-private-reader.md#安装与切换)。
 - [ ] **分别更新平台 Skill 和两端插件。** 平台按 [管理员挂载技能](https://github.com/CF-FE/multica-4-dot/blob/f13996f4c81fab6645736598fa0ec081288f7362/skills/multica-backend/references/access.md#管理员挂载技能) 开始读 `skill get … --with-content`，比较原来源、正文、文件和 Agent。先写变更的引用文件，读回新 revision，再更新正文。用 `agent skills list` 比较上线前后每个 Agent 的挂载和启用。待匹配服务上线后，从同一已发布源码构建本地 marketplace 包和云端 overlay，分别沿原安装 ID 和原云端 release/App 更新。具体命令见 [插件安装手册](../plugin-installation.md)。
 - [ ] **上线项目规则并核真实入口。** 从原卡核项目、场景及原负责人。在规则仓库预览缺证、旧版或不合规和合规三种输入，确认生效分支与提交。Mac 按实际入口的绑定和宿主版本验证本地冻结、原身份和隔离回传。正式试跑用获准的新业务问题，采集原卡、登记、采用、结果及具名验收。执行端入口与恢复步骤见 [仓库 Skill](../../skill/decision-service/SKILL.md) 和 [登记合同](registration-contract.md)。
 - [ ] **核原计划及样本范围。** 从工作和休息两条原计划的原生输出分别确认触发方式、时间、原 OAuth、查全标记和真实平台引用。先做 P0 分页只读。只有后续显式开启 P1 pilot 才允许原计划对获准意见签收，发布探测只用 `preview` 或已有获准票的 `status`。[受管巡查验收和反例](dot-mcp-poll-feasibility.md#里程碑与反证)
@@ -59,7 +99,7 @@
 
 ### 项目 bank 默认召回
 
-在 Vultr 的现行 `/etc/decision-service/config.json` 内按项目 ID 维护 `default_banks`。凡人启用时仅增加 `"be3d81b3-9bbd-4b58-98f6-6180911cea96": ["fanren-work"]`。同一映射用于 v1 决策和 v2 案例召回。省略 `bank_ids` 才使用默认项，显式空列表代表不查，v1 `recall=skip` 也不会发出召回。离线队列中新请求在服务首次受理时解析默认项，同号重放沿用首次冻结的库。服务继续检查项目权限和 bank 读权，v2 案例再检查会商权限及案例来源。配置默认项不会扩大身份权限或允许跨库查阅。
+在 jp-vps 的现行 `/etc/decision-service/config.json` 内按项目 ID 维护 `default_banks`。凡人启用时仅增加 `"be3d81b3-9bbd-4b58-98f6-6180911cea96": ["fanren-work"]`。同一映射用于 v1 决策和 v2 案例召回。省略 `bank_ids` 才使用默认项，显式空列表代表不查，v1 `recall=skip` 也不会发出召回。离线队列中新请求在服务首次受理时解析默认项，同号重放沿用首次冻结的库。服务继续检查项目权限和 bank 读权，v2 案例再检查会商权限及案例来源。配置默认项不会扩大身份权限或允许跨库查阅。
 
 用原有发布锁及 caller 配置锁保护修改，切换前备份现行配置和 SQLite，并隔离核验备份完整性。重启后读回实际运行制品和已加载配置，确认仅新增凡人默认项。用原身份、两个合法候选和独立标识 `deployment-verification-*` 调用 v1，省略 `bank_ids` 并设置 `expects_application=false`。读回复核只选择本项目 bank、过滤后的证据及模型结果。该请求作为发布验证独立留账，避开自然登记、反馈和业务作业。再对一笔曾无默认 bank 的旧请求按原标识重放，须返回同一决定和尝试。已冻结的库列表继续受现行读权约束，异文重放返回冲突。
 

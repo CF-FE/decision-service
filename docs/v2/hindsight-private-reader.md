@@ -1,6 +1,8 @@
 # Windows Hindsight 私网读入口
 
-状态为候选。Win 已验证临时私网监听，VPS 到 reader 端口仍待 EasyTier ACL 放行。生产 Decision Service 继续使用原网关。
+2026-12-23 已核实生产 Decision Service 从 jp-vps 访问 Win-work 独立 reader，认证召回成功。下文的 VPS 和 `VpsPrivateAddress` 指运行服务的 jp-vps。Vultr 仍提供公网入口。
+
+换宿主时同步核对 EasyTier 请求与回包规则、Windows 防火墙的实际接口和远端地址、reader 的 `source_ip`。虚拟网卡重建后重新核对接口绑定和关联监控的最新采样时间。回退服务宿主时保留 reader，按[跨主机回退步骤](deployment-runbook.md#跨主机切换与回退)恢复原来源。
 
 Decision Service 可以通过一条受管的私网 HTTP 连接调用 Win 上的 Hindsight。Win 原生 API 继续使用 loopback，现有公网 HTTPS／MCP 仍供其客户端使用。VPS 无需读取 Win 原生凭据，也无需为这条连接启动 SSH 子进程。
 

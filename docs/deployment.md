@@ -1,6 +1,12 @@
 # 部署、安全与故障边界
 
-状态：2026-11-09 云端单实例服务已运行，HTTP/MCP 同记录、真实 Luna 判断、OAuth 发现及登记跨重启已验证；Mac 消费者已按固定版本安装，原生模型配置与反馈工程闭环通过。客户端授权与跨 bank 的最终结果见[交付边界](evidence-and-open-questions.md#当前交付边界)。现有 Hindsight 内部配置是独立路径。本公开文档不记录实际地址、网络拓扑、秘密配置或私有回执正文。
+## 当前部署
+
+2026-12-23 起，jp-vps 运行唯一的 Decision Service 实例及目录同步器，保存 SQLite 和 OAuth 状态。Vultr 保留 HTTPS 入口和转发。更新服务时在 jp-vps 核对发行和配置，勿在 Vultr 启动旧实例。见[宿主职责](v2/deployment-runbook.md#宿主路由和凭据边界)和[切换、验收及回退](v2/deployment-runbook.md#跨主机切换与回退)。实际地址、凭据和备份位置由私有运维配置管理。
+
+## 首次部署记录
+
+2026-11-09 云端单实例服务已运行，HTTP/MCP 同记录、真实 Luna 判断、OAuth 发现及登记跨重启已验证；Mac 消费者已按固定版本安装，原生模型配置与反馈工程闭环通过。客户端授权与跨 bank 的最终结果见[交付边界](evidence-and-open-questions.md#当前交付边界)。现有 Hindsight 内部配置是独立路径。本公开文档不记录实际地址、网络拓扑、秘密配置或私有回执正文。
 
 2026-11-09 22:09–22:12（北京时间），VPS 服务与 Mac 发布器均由主分支固定提交 `07cf3d34e6e564e0ca12e70d3a8edcced03fc45d` 构建，wheel SHA-256 为 `1a7d4e9dd906e6928c64e9381e47b4891149ce6331ea5e1e2931245b85e95284`。VPS 已切换 `current`，服务进程与健康检查通过。原配置、凭据与 OAuth 登记仍在原路径，切换前的 SQLite 一致备份及旧发布均已保留。公网 HTTP 和 MCP 读回两条原决定及相同反馈，凡人原两条 webhook 修订均为 `recorded`，待回传为零。
 

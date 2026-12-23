@@ -1,19 +1,20 @@
 # Decision Service 技术栈、部署与 v2 建设范围
 
-2026-12-01 · 现网基线与 v2 设计
+2026-12-23 更新现网基线，保留 2026-12-01 的 v2 设计与历史验收。
 
-Decision Service 已部署在 Vultr VPS。v2 首轮沿用现有 Python 服务、HTTPS 入口和 SQLite，在服务内增加项目账本、Web 复核和审计接口。项目脚本负责自动回传，云端 Dot 定时核账，Hindsight 负责相似案例召回。
+Decision Service 运行在 jp-vps，公网入口仍在 Vultr。v2 首轮沿用现有 Python 服务、HTTPS 入口和 SQLite，在服务内增加项目账本、Web 复核和审计接口。项目脚本负责自动回传，云端 Dot 定时核账，Hindsight 负责相似案例召回。
 
 ## 现网运行方式
 
 | 位置 | 已有技术与职责 |
 | --- | --- |
-| Vultr VPS | systemd 管理 `decision-service.service`，从 `/opt/decision-service/current` 启动单个 Uvicorn worker，监听 `127.0.0.1:8768`。Caddy 将 HTTPS 请求代理到该进程。插件使用 `/decision-service/mcp`，健康检查为 `/decision-service/health`。 |
-| 服务进程 | Python 3.11+、FastAPI、Pydantic 2。HTTP API 和 Streamable HTTP MCP 共用身份作用域、决策与反馈记录。现有 MCP 提供决策、原决定查询、版本化反馈三个操作。 |
-| 服务主机持久目录 | Python 标准库 `sqlite3` 访问 SQLite，启用 WAL。保存决定、冻结输入、已收反馈及修订。唯一键保证同一反馈重传只记一次。systemd 将持久数据与代码发布目录分开管理。 |
+| Vultr VPS | Caddy 保留原 HTTPS、OAuth 和 MCP 路由，经本机回环入口转发到 JP 私网。 |
+| jp-vps | systemd 管理 `decision-service.service`，从 `/opt/decision-service/current` 启动单个 Uvicorn worker，监听 `127.0.0.1:8768`。私网转发和 Win-work SSH 隧道都接到这个回环端口。插件使用 `/decision-service/mcp`，健康检查为 `/decision-service/health`。 |
+| 服务进程 | Python 3.11+、FastAPI、Pydantic 2。HTTP API 和 Streamable HTTP MCP 共用身份作用域、决策与反馈记录。各连接的工具和项目权限分别核验。 |
+| jp-vps 持久目录 | Python 标准库 `sqlite3` 访问 SQLite，启用 WAL。保存决定、冻结输入、已收反馈及修订。唯一键保证同一反馈重传只记一次。systemd 将持久数据与代码发布目录分开管理。 |
 | 项目执行端与上游 | Mac 的 Herdr 和项目适配器调用服务，执行端保存待传事件。服务经 HTTPX 调用 OpenAI Decisions API 比较候选，按需向外部 Hindsight 检索相关经验。 |
 
-2026-12-01 公网健康检查返回 HTTP 200 和 `{"status":"ok"}`。实例域名和凭据沿用私有运维配置。仓库中的依赖约束、运行参数和入口路径分别见[依赖清单](../../pyproject.toml)、[systemd 单元](../../deploy/decision-service.service)、[Caddy 路由](../../deploy/caddy-route.example)与[部署手册](../deployment.md)。
+现网检查见[部署与回退清单](deployment-runbook.md#跨主机切换与回退)。2026-12-01 公网健康检查返回 HTTP 200 和 `{"status":"ok"}`。实例域名和凭据沿用私有运维配置。仓库中的依赖约束、运行参数和入口路径分别见[依赖清单](../../pyproject.toml)、[systemd 单元](../../deploy/decision-service.service)、[Caddy 路由](../../deploy/caddy-route.example)与[部署手册](../deployment.md)。
 
 ## v2 需要补什么
 

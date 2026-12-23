@@ -109,13 +109,15 @@ G8 收到答复后，从原私聊核实实际发送者，再用目录中的对�
 
 同项目追加受控试点时，用 `pilot_requests` 列表取代 `pilot_request`，保留旧条目的全部冻结字段，在该条目设 `write_enabled: false` 以保留原号读取并关闭其写入。新旧条目逐笔匹配原请示号，原发起身份保有各自条目的读取权限。项目级写开关同时约束整个列表。
 
-### Vultr 到腾讯 Multica 的现网接入
+### jp-vps 到腾讯 Multica 的现网接入
 
 现有 `multica-backend` 用 `http` origin 和 `allow_private_http=true` 经 EasyTier 访问腾讯 Multica。审批需要的是同一实例的原生 API，原网关的选项由原网关解释。Vultr 对外的 Decision Service 和 Multica Backend MCP HTTPS 地址分别服务各自的 MCP 路由。[`multica-backend` 拓扑与现网说明](deployment-runbook.md#宿主路由和凭据边界)
 
-已有受信原生 API HTTPS 或受控本机转发时可复用。现有 EasyTier 私网 HTTP 路径经运维核实加密和固定对端后，可按项目配置以字面 RFC1918 IPv4 为主机的 `api_origin`，并同时配置 `private_http.source_ip` 为 Vultr 上指定的 RFC1918 源 IPv4，`private_http.expected_user_id` 为既有读取凭据应对应的 Multica 用户 UUID。服务把连接绑定到该源地址，每次核卡前向同一 origin 用 `/api/me` 比对身份，禁止代理和重定向。运维通过系统路由确认该源地址和目标的下一跳属于已获准的加密接口。原卡使用的 `web_origin` 保留浏览器实例地址。[EasyTier 加密选项](https://easytier.rs/en/guide/network/configurations)
+已有受信原生 API HTTPS 或受控本机转发时可复用。现有 EasyTier 私网 HTTP 路径经运维核实加密和固定对端后，可按项目配置以字面 RFC1918 IPv4 为主机的 `api_origin`，并同时配置 `private_http.source_ip` 为 jp-vps 上指定的 RFC1918 源 IPv4，`private_http.expected_user_id` 为既有读取凭据应对应的 Multica 用户 UUID。服务把连接绑定到该源地址，每次核卡前向同一 origin 用 `/api/me` 比对身份，禁止代理和重定向。运维通过系统路由确认该源地址和目标的下一跳属于已获准的加密接口。原卡使用的 `web_origin` 保留浏览器实例地址。[EasyTier 加密选项](https://easytier.rs/en/guide/network/configurations)
 
-**开启写入前，从 Vultr 的 Decision Service 运行身份完成只读检查。**
+迁移时分别核对每个审批项目的 `private_http.source_ip` 和 T5 工作区策略中 `native.private_http.source_ip` 的绑定。使用原 G8 连接带项目 ID 调用 `get_approval_connection`，有见证权限时检查 `approver_directory.status` 为 `complete` 并比对获准成员。目录不可用时核源地址与原生身份。出现 `t5_policy_unknown` 时先核策略文件的属组、模式和服务账号读权。
+
+**开启写入前，以 jp-vps 的 Decision Service 运行身份完成只读检查。**
 
 1. 用待配的 `api_origin` 与独立 Multica 读取凭据调用 `GET /api/me`，核对返回的原生账号 UUID。检查 TLS 或回环转发路径，确认没有重定向。
 2. 带配置中的 `X-Workspace-ID`，用 `GET /api/issues/search` 按试点项目 UUID 搜索一张获准读取的非生产样本卡，再调用 `GET /api/issues/{issue_id}`。比对工作区、项目和 Issue UUID。有原评论链接时，再调用 `GET /api/issues/{issue_id}/comments?thread={comment_id}`，核对评论 ID 与所属 Issue。回执只保留路径类型、状态码与必要的对象 ID。

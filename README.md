@@ -20,18 +20,29 @@ flowchart TB
     Runner -->|"原调用身份"| Edge
     Dot["云端 Dot 原计划"] -->|"审计 OAuth"| Edge
 
-    subgraph Host["服务部署"]
-        Edge --> API["Decision Service<br/>HTTP · MCP · Web"]
-        API --> DB[("SQLite 账本")]
-        Directory["目录同步"] -->|"项目与任命"| API
+    subgraph Entry["Vultr 公网入口"]
+        Edge --> Forward["私网转发"]
         Gateway["Multica MCP 网关"]
+        Handoff["T5 签收与对账"]
     end
 
+    subgraph Host["jp-vps"]
+        API["Decision Service<br/>HTTP · MCP · Web"]
+        API --> DB[("SQLite 账本")]
+        Reader["审批读取"] -.-> DB
+        Guard["Guard 引用同步"] --> DB
+        Directory["目录同步"] -->|"项目与任命"| API
+    end
+
+    Forward --> API
+    Handoff -.->|"按请求只读"| Reader
+    Win["Win-work 本地调用"] -->|"SSH 隧道"| API
+    Directory -->|"只读同步"| Native["Multica<br/>原卡与 Run"]
     API -.-> Upstream["按需调用上游"]
     Upstream -.->|"有限判断"| Model["OpenAI Decisions API"]
     Upstream -.->|"私网召回"| Memory["Hindsight 受限 reader"]
     Dot -.->|"独立授权"| Gateway
-    Gateway -.->|"查证与回程"| Native["Multica<br/>原卡与 Run"]
+    Gateway -.->|"查证与回程"| Native
 ```
 
 目录同步以只读身份核对 Multica 项目与任命。服务端逐项目核验 `read`、`register`、`review`、`audit` 等权限。v1 的决定和反馈归原调用作用域，v2 只关联获准披露的摘要和回执。调用方经服务访问 SQLite，业务原件留在原工作流。Hindsight reader 使用独立凭据，按获准 bank 召回或精确读回。案例写入由有权的项目知识维护流程办理。[身份与部署边界](docs/v2/deployment-runbook.md#宿主路由和凭据边界) · [Hindsight 私网 reader](docs/v2/hindsight-private-reader.md) · [上游服务接入](docs/provider-integration.md)
@@ -97,6 +108,8 @@ curl -fsS 'http://127.0.0.1:8765/v1/decisions?request_id=demo-1' \
 两次响应应显示同一个 `decision_id`，所选候选为 `continue`。在启动终端按 Ctrl+C 停止服务，按需清理临时目录。其余接口、隔离测试及浏览器联验见 [本地开发](docs/development.md) · [v2 验证](docs/v2/local-verification.md#浏览器联验)。
 
 ## 部署与验收
+
+- 2026-12-23 起，服务发布、目录同步和账本备份在 jp-vps 执行。Vultr 保留公网入口和转发。见[跨主机切换与回退](docs/v2/deployment-runbook.md#跨主机切换与回退)。
 
 - v1 判断与反馈、v2 登记和 Web 复核均有部署及验证记录。隔离环境回归、生产只读、原计划执行和原卡业务验收各自留证。受管写入按授权范围和窗口开放，签收以原计划回执与原意见事件核对。[部署与回退清单](docs/v2/deployment-runbook.md) · [Dot 巡查与接续](docs/v2/dot-worker.md) · [受管签收验收](docs/v2/dot-mcp-poll-feasibility.md#里程碑与反证)
 - 业务派发、撤回、状态迁移和验收沿原工作流授权。进展和结果以 Multica 原 Issue 及具名原件为准。[迁移、统计与回退](docs/v2/migration-and-cutover.md)
