@@ -4,6 +4,12 @@
 
 2026-12-23 起，jp-vps 运行唯一的 Decision Service 实例及目录同步器，保存 SQLite 和 OAuth 状态。Vultr 保留 HTTPS 入口和转发。更新服务时在 jp-vps 核对发行和配置，勿在 Vultr 启动旧实例。见[宿主职责](v2/deployment-runbook.md#宿主路由和凭据边界)和[切换、验收及回退](v2/deployment-runbook.md#跨主机切换与回退)。实际地址、凭据和备份位置由私有运维配置管理。
 
+### 日常备份与旧身份
+
+2026-12-23 启用 JP 协作服务统一备份。北京时间 08:05，JP 的 `jp-backup.timer` 通过 SQLite 在线备份读取生产账本，同时封装 OAuth、审批、Guard、目录和同机 T5 状态。08:20，Vultr 的 `jp-archive.timer` 验签并归档密文。只轮转新归档，保留最近 14 个成功日。恢复私钥由独立工作机保管。见[统一备份与隔离恢复](https://github.com/CF-FE/multica-4-dot/blob/main/deployment/jp-backup/README.md)。
+
+Vultr 旧应用和定时器均已禁用。旧凭据、授权和迁移归档仅盘点，未在本轮撤销。轮换原生读取身份须覆盖共享该凭据的网关、目录同步器和审批读取端。恢复服务时先冻结写入，按最新账本对清审批、执行记录和签收回执，再启用唯一写者。
+
 ## 首次部署记录
 
 2026-11-09 云端单实例服务已运行，HTTP/MCP 同记录、真实 Luna 判断、OAuth 发现及登记跨重启已验证；Mac 消费者已按固定版本安装，原生模型配置与反馈工程闭环通过。客户端授权与跨 bank 的最终结果见[交付边界](evidence-and-open-questions.md#当前交付边界)。现有 Hindsight 内部配置是独立路径。本公开文档不记录实际地址、网络拓扑、秘密配置或私有回执正文。
