@@ -22,26 +22,30 @@ flowchart TB
 
     subgraph Entry["Vultr 公网入口"]
         Edge --> Forward["私网转发"]
-        Gateway["Multica MCP 网关"]
-        Handoff["T5 签收与对账"]
     end
 
     subgraph Host["jp-vps"]
-        API["Decision Service<br/>HTTP · MCP · Web"]
-        API --> DB[("SQLite 账本")]
-        Reader["审批读取"] -.-> DB
+        API["Decision Service<br/>HTTP · MCP · Web"] --> DB[("SQLite 账本")]
+        Gateway["Multica MCP 网关"]
+        Mail["Task Mailbox"]
+        Knowledge["Hindsight MCP 网关"]
+        Handoff["T5 签收与对账"] -.->|"只读审批"| DB
         Guard["Guard 引用同步"] --> DB
         Directory["目录同步"] -->|"项目与任命"| API
     end
 
     Forward --> API
-    Handoff -.->|"按请求只读"| Reader
+    Forward --> Gateway
+    Forward --> Mail
+    Forward --> Knowledge
+    Handoff -.->|"受管 OAuth"| Edge
     Win["Win-work 本地调用"] -->|"SSH 隧道"| API
     Directory -->|"只读同步"| Native["Multica<br/>原卡与 Run"]
     API -.-> Upstream["按需调用上游"]
     Upstream -.->|"有限判断"| Model["OpenAI Decisions API"]
     Upstream -.->|"私网召回"| Memory["Hindsight 受限 reader"]
-    Dot -.->|"独立授权"| Gateway
+    Knowledge -.->|"受限 SSH"| WinMemory["Win-work Hindsight"]
+    Mail -.->|"平台观测"| PG["Win-work PostgreSQL"]
     Gateway -.->|"查证与回程"| Native
 ```
 

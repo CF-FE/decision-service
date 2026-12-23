@@ -8,7 +8,7 @@
 
 | 顺序 | 发布与依赖 | 已核生产事实 |
 | --- | --- | --- |
-| 1. Multica 原生与网关 | 先核腾讯云服务端、CLI 和 Daemon 兼容，再构建和部署 Vultr 网关。网关需能按工作区、项目、Issue 和原线程核验访问；原生作者、目标和写后未知状态分别取证。 | 腾讯 Multica 前后端为 `v0.13.0`（`35b54a374`）。Multica 仓库 PR #3 合并提交 `f13996f4`，Vultr 运行网关 `0.1.0-45253939224d`，后续主线差异为部署记录。12 月 1 日 15:33 验证运行。 |
+| 1. Multica 原生与网关 | 先核腾讯云服务端、CLI 和 Daemon 兼容，再构建和部署 JP 网关。网关需能按工作区、项目、Issue 和原线程核验访问；原生作者、目标和写后未知状态分别取证。 | 腾讯 Multica 前后端为 `v0.13.0`（`35b54a374`）。Multica 仓库 PR #3 合并提交 `f13996f4`，Vultr 运行网关 `0.1.0-45253939224d`，后续主线差异为部署记录。12 月 1 日 15:33 验证运行。 |
 | 2. Decision Service v2 与工作台 | 复用原 OAuth、Caddy 和数据库。先发布登记、审计、反馈与 Web，再为获准工作区启动目录。 | `295e08f` 发布基础 Web 和插件契约，`471283c` 发布工作区目录与默认审计员。Web 后续在 `0f8c1be`、`2ab31d0`、`caeb744` 补全选择、状态和详情更新。 |
 | 3. 反馈恢复与受管轮询 | `7c24281` 修正不完整巡查的 CLI 退出码，再发布受管 MCP。公网发布后才更新原插件。 | 12 月 1 日 22:58:16 切至 `1b8fc4b`，137 项仓库测试通过，保留既有 Web 与历史数据。此版发布时受管写模式为 `disabled`、票据 0。 |
 | 4. 原 Agent Skill、凡人规则及宿主 | 仓库规范与插件部署后，同步原平台 Skill，再按原生身份与已发布规则核对 Mac 正式入口。 | 平台 Skill revision `1 → 2 → 3`。凡人仓库 PR #26 合入 `c5301933`，Mac 正式入口已只读验证。 |
@@ -27,7 +27,8 @@
 | jp-vps 服务 | 同名转发 socket 只在私网接收 Vultr 的请求，转到本机 `127.0.0.1:8768`。`decision-service.service` 从 `/opt/decision-service/current` 启动单个 Uvicorn worker。生产 SQLite 和 OAuth 状态在该机持久目录，服务发布和备份均在此执行。 |
 | Win-work 隧道 | `Decision-Service-Tunnel.cmd` 通过 `decision-private` 直连 JP，保留本地 `127.0.0.1:18768`。固定主机公钥，专用 SSH 账号仅允许指定来源转发到服务回环端口。首次或重连后的 `/health` 返回 200 才打印 `Connected.` 或 `Reconnected.`。 |
 | jp-vps 目录同步器 | 独立低权限账号运行 `decision-service-workspace-directory.service` 及同名 timer。使用受管目录读取凭据经 EasyTier 核原生 `/api/me`、工作区及两次完整分页，再原子写项目名录和任命快照。刷新周期约 5 分钟。 |
-| 腾讯 Multica 与 Vultr 网关 | Tencent 的 `cloud-work` 提供原生项目、Agent、Issue、评论和 Run。Vultr `multica-backend.service` 通过既有 HTTPS MCP 路由服务云端 Dot，经 EasyTier 读取腾讯实例。原线程读取仍需登记试点项目，回复另需 OAuth 写权限、网关写能力及原生账号权限。最近生产网关回执的原线程项目清单为空，回复写入关闭。 |
+| 腾讯 Multica 与 JP 网关 | 腾讯云保留 Multica 原生项目、Agent、Issue、评论和 Run。JP 运行 `multica-backend.service` 和 `multica-mailbox-project.socket`，通过 EasyTier 访问原生实例。腾讯任命读取指向 JP。网关的线程读取和回复仍各自受项目、OAuth、工具及原生权限约束。 |
+| JP 信箱与记忆网关 | `task-mailbox.service` 持有本机 SQLite，平台观测经 `task-mailbox-pg-forward.service` 连接 Win-work PostgreSQL。`hindsight-memory.service` 通过受限 SSH 调用 Win-work 上游。两条连接各用独立受限身份。 |
 | win-work Hindsight | Win 的原生 Hindsight 保持回环。JP 服务账号经 EasyTier 私网访问 Win 独立 reader，使用专用凭据。reader 由 LocalService 运行，只允许获准 bank 的 recall 与按文档 ID 读取。原公网 HTTPS/MCP 继续服务已有客户端。 |
 | 云端 Dot、Web 与 Mac | 云端及本地插件走原 Decision Service GitHub OAuth。Web 用独立项目审阅身份。Mac 负责人凭运行环境注入的原 Agent 凭据登记，原业务、采用、结果和签认由执行者送回原卡或原账。平台挂载和服务端授权分别核对。 |
 
@@ -50,9 +51,22 @@
 | 任务 | 当前职责与验收 |
 | --- | --- |
 | JP 的 `multica-guard-reference.timer` | 经受限 TLS 入口读取腾讯 Guard，按原修订与执行号导入 JP 生产账本。Vultr 同名定时器已禁用。比对源端与 JP 的修订、序号和执行记录，并确认生产库观察时间前移。 |
-| Vultr 的 `t5-handoff-observe.timer` | 信箱游标、受管 OAuth、网关动作账和路由留在 Vultr。通过固定主机公钥、限定来源和命令的专用 SSH 连接向 JP 按项目与请求号读取 T5 审批和资格记录。每次仅在本轮私有临时文件系统中生成单请求只读副本，旧库对任务不可见。检查 timer 的实际触发、最近一轮退出状态、游标、事件、匹配数和路由有效期。 |
+| JP 的 `t5-handoff-observe.timer` | Worker 与信箱、网关和 Decision Service 同机。通过本机只读挂载核对已加载配置、原生凭据和审批账本。保持游标、路由、网关动作账和 OAuth 一致。核定时触发、最近一轮退出状态、匹配数和路由有效期，并以信箱身份读取最新摘要。 |
 
-**配置变更需双端核对。** JP 先比对磁盘配置与服务实际加载内容。Vultr 保留校验用配置、本机原生只读凭据和 T5 策略。两端分别验证本机源地址，再核对其余配置、策略和凭据摘要。任一侧变更后须同步受管副本并验证读回。连接失败或摘要不一致时停止依赖该读取的处理，不能改读旧库或补发请求。不要恢复旧的本机凭据挂载。宿主回退时同时移交 Guard 的单一定时器和 T5 的读取方式。
+### 公网转发与同机对账
+
+2026-12-23 下午完成第二批迁移。Vultr 的 Caddy 保留原插件域名、TLS、OAuth 发现路径和回环上游。各端口由 Vultr 转发到 JP 同端口私网监听，再交给 JP 本机回环服务。JP 的私网监听只接收 Vultr。两端核 `systemctl is-active` 和 `systemctl is-enabled` 时查下列 socket，配套进程按连接启动。
+
+| 业务 | 两端 socket | 原云端入口只读核验 |
+| --- | --- | --- |
+| Task Mailbox | `migration-forward@8766.socket` | 核身份与用量，确认任务、事件和结果数 |
+| Hindsight | `migration-forward@8767.socket` | 按授权 bank 和文档 ID 读回原文 |
+| Decision Service | `decision-forward.socket` | 核项目和 G8 审批人目录 |
+| Multica Backend | `migration-forward@8770.socket` | 列出实例并读回原工作区项目 |
+
+切换前先停旧 T5 定时器并等本轮结束。排空并停止旧写入端，校验数据库和 OAuth 归档，按目标机账号重新核对路由目录权限。受 `systemd-creds` 保护的 T5 授权须通过安全通道在原机解封并在目标机同名重封，明文不得落盘或进入日志。恢复各服务与项目查询 socket 后再启用唯一的 T5 定时器。回退同样要冻结写入并移交最新状态，不能直接启动旧副本。
+
+**第二批回执。** 信箱 34 项任务、144 条事件、97 条结果与原库一致。网关原有 6 条未知动作和 1 条待确认派发原样保留，未重放。14:04:46，JP 定时对账成功，游标 144、新事件 0、已匹配 9，信箱读取摘要成功。过渡期由 Vultr 经 SSH 读取 JP 审批的权限已撤下。跨机读取仅适用于下述中午恢复记录。
 
 **2026-12-23 故障和恢复。** 11:49:55 起 T5 因原运行凭据挂载失效报 `226/NAMESPACE`，Guard 定时任务仍向旧库导入。两端当时修订与执行记录一致，观察时间不同。12:05 和 12:10，JP 的 Guard 定时任务连续两轮更新生产记录，修订、序号和执行记录保持一致。T5 隔离复核读到 9 条审批、1 条工作区绑定，并核对一条原生线程。12:08:15 定时任务成功，游标 144、新事件 0、已匹配 9，未补发业务动作。新单写入仍需独立验收。
 
